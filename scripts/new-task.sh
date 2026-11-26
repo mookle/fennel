@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
 slug="${1:?usage: scripts/new-task.sh <slug>}"
+[[ "$slug" =~ ^[a-z0-9-]+$ ]] || { echo "Use lowercase letters, digits and hyphens in the slug." >&2; exit 1; }
 mkdir -p .tasks
 # An approved task leaves the main tree for its own worktree, so number from
 # the task branches and the base branch as well as the drafts here.
@@ -20,8 +21,7 @@ name="$num-$slug"
 dir=".tasks/$name"
 
 mkdir -p "$dir"
-cp .claude/templates/{done.md,facts.md,checks.sh,state.json} "$dir/"
-chmod +x "$dir/checks.sh"
+cp .claude/templates/plan.md .claude/templates/log.md "$dir/"
 echo "$name" > .tasks/current
 
 echo "Created $dir and set it as the current task."

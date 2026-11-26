@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# The executable part of done, for every task. Every command must exit 0.
+# The reviewer runs it, and so does the reviewer's stop gate; any agent may
+# run it at any time. No role may change it:
+# a role that needs another check records an observation, and the user adds it.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+step() { printf '\n==> %s\n' "$*"; "$@"; }
+
+step docker compose config --quiet
+
+(
+  cd apps/cart
+  step mix deps.get
+  step mix format --check-formatted
+  step mix compile --warnings-as-errors
+  # The tests must not depend on the shell they run in.
+  step env -u FENNEL_CART_PRODUCT_TOKEN -u FENNEL_CART_PRODUCT_URL mix test
+)
+
+(
+  cd apps/product
+  printf '\n==> gofmt -l .\n'
+  unformatted="$(gofmt -l .)"
+  [ -z "$unformatted" ] || { echo "Not gofmt-formatted:"; echo "$unformatted"; exit 1; }
+  step go vet ./...
+  step go test ./...
+)
+
+for spec in contracts/*.openapi.yaml; do
+  step docker run --rm -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal "/spec/$(basename "$spec")"
+done
+
+step docker compose build
+step tests/acceptance/run.sh
+

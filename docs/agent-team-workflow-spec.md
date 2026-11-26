@@ -4,140 +4,315 @@ Nov 10, 2026 · @Mathew Waddilove
 
 ## Purpose and principles
 
-A team of Claude Code agents takes a task from agreed spec to a branch that is ready for your review, while you direct traffic and decide only what needs you. It has two goals: a high standard of output, and decisions surfaced to you promptly instead of guessed at silently.
+A team of Claude Code agents takes a task from approved spec to a review-ready branch, escalating major questions to the user. The main goal is to use a pipeline of somewhat adversarial roles to achieve a more consistent, higher standard of output than using a single agent.
 
-- **Code routes, agents work.** Who runs next is decided by a fixed routing table and enforced by hooks, not by agent judgement.
-- **Independence over role count.** A check adds value only if it runs in a fresh context, with a different brief, ideally grounded in something executable. Add a role only when a real failure shows the need.
-- **Done is defined before work starts.** As much of it as possible is executable, and no agent can relax it.
-- **Ambiguity is escalated, not resolved.** Any agent can block the task and put a decision in your queue.
-- **State lives on disk.** Each agent starts fresh and reads the task folder; nothing depends on conversation history. The one exception is a role that raised a blocker: the delivery lead resumes that same agent with its context intact once you answer, and a fresh agent can still take over from the task folder if the resume fails.
-- **Ceremony scales with risk.** Small, well-covered changes skip most of the pipeline (see Tiers).
+- **Done is defined before work starts** and no agent can relax the definition.
+- **No silent guesses.** An agent may make a choice the plan does not cover, but it records the choice and carries on. Only the show-stoppers in Escalation stop the pipeline.
+- **Code routes, agents work.** A script decides who runs next from the task's artefacts, and hooks enforce it, not agent judgement.
+- **Each role works independently.** A role adds value only if it runs in a fresh context, with a different brief, ideally grounded in something executable.
+- **State lives on disk.** Each agent starts fresh and reads the task folder; nothing depends on conversation history. Pipeline state is derived from committed artefacts, not stored.
+- **The plan is the user's only channel.** Every answer, correction and change of scope reaches the agents as a revision to the plan, so the plan stays the single definition of done.
+- **Trust is earned with evidence.** The user's revisions to each plan form a record of where the plan fell short, and the pipeline automates more only when that record shows it can do so safely.
 
 ## Roles
 
-Six agent roles plus you, named after the matching jobs on a real dev team. Every role can also raise a blocker and return `blocked`.
+### planner
 
-| Role | Responsible for | Reads | Writes | Must not touch | Tools |
-| --- | --- | --- | --- | --- | --- |
-| You (engineering manager) | Approving `done.md`, answering blockers, merging the branch | Everything | `resolutions/`, final approval |  |  |
-| Product owner | Spec, `done.md`, facts, initial tier; works with you | Repo, your input | `done.md`, `facts.md`, `state.json` (tier) | Code, tests | Read, Grep, Glob, Write (task folder only) |
-| Delivery lead | Dispatching the next role, retries, tier step-ups, writing the summary commit | Task folder | `state.json`, the final commit message | `done.md`, tests, code, blockers raised by other roles, `resolutions/` | Agent(listed roles), Read, Bash (git, gh) |
-| Test engineer | Acceptance tests from `done.md`, written to fail first | `done.md`, `facts.md`, public interfaces | `tests/acceptance/` | Implementation (no reading it either) | Read, Grep, Glob, Write, Edit, Bash |
-| Developer | Implementation and unit tests until all checks pass | Task folder, repo | Source, unit tests | `done.md`, `tests/acceptance/` | Read, Grep, Glob, Write, Edit, Bash |
-| Reviewer | Test coverage of every outcome line, probing for gaps, ruling on judged criteria, and on tier 2, checking the docs against the code | Task folder, diff, repo | `findings.md`, `verdict.json` | Everything else | Read, Grep, Glob, Bash (read-only commands) |
-| Technical writer (tier 2) | Docs and ADRs from the diff and the task folder, before review | Diff, `done.md`, `findings.md`, `blockers/`, `resolutions/` | Docs, ADRs | Code, tests | Read, Grep, Glob, Write, Edit |
+- Responsible for authoring the definition of done, alongside the user, and for revising it when the user answers a question or corrects the work.
+- Opus 5.5. If only one role can be a top-level model, make it this one.
+- Reads the entire project.
+- Writes only `.tasks/**/plan.md`.
 
-The delivery lead may retry a step, re-route, or answer a question that `done.md` or `facts.md` already answers. It may not interpret an ambiguous spec, change scope, waive a finding, or step a tier down.
+### runner
+
+- Responsible for dispatching the role that `scripts/next.sh` names.
+- Sonnet 5.5
+- Runs as an interactive session while the user is present. It may become a shell loop once the user stops watching.
+- May retry a step after a transient failure, or answer a role's question to it that `plan.md` or `log.md` already answers, quoting the line. It may not interpret an ambiguous spec, change scope, or waive an issue.
+- Reads `.tasks/`, and the branch's diff for the PR summary.
+- Writes nothing. Hooks record each stage, and a Bash guard denies it any git write or any write under `.tasks/`.
+
+### test-engineer
+
+- DEFERRED FOR NOW
+- Responsible for assessing whether existing tests prove the definition of done, and for writing any tests to cover any logical gaps. Any newly written tests should fail the pipeline.
+- Sonnet 5.5
+
+### engineer
+
+- Responsible for implementation and tests, including acceptance tests while the test-engineer is deferred. Runs the test suites that cover what it changed, and iterates until they pass.
+- Opus 5.5
+- Reads the entire project.
+- Writes `apps/*`, `tests/`, `contracts/`, files at the repository root such as `compose.yaml` except `CLAUDE.md` and dotfiles such as `.gitignore`, and entries in `log.md` through `scripts/log.sh`.
+- Must not write to `plan.md`
+
+### technical-writer
+
+- Responsible for ensuring the documentation reflects the current state of the project. Formalises significant decisions in `log.md` into ADRs.
+- Sonnet 5.5
+- Reads the entire project.
+- Writes to `**/docs/`, `**/README.md`, and entries in `log.md` through `scripts/log.sh`. It changes only the Status line of an existing ADR, because an ADR's substance is immutable.
+- Must not write to `plan.md` or this spec
+
+### reviewer
+
+- Responsible for running the full suite, `scripts/check.sh`, catching every change that traces to neither a line of `plan.md` nor a logged decision, ruling on each logged decision, checking that no observation describes a fault in the task's own work, ensuring all tests pass, probing for any logical gaps, ruling on the judged criteria, and checking the alignment between docs and code.
+- Opus 5.5. This should always be at least as strong as the engineer.
+- Reads the entire project.
+- Writes `review.jsonl` through `scripts/review.sh`, and `ruling` entries in `log.md` through `scripts/log.sh`.
+
+### delivery-retro
+
+- DEFERRED FOR NOW. Until then, the retro is a query over `plan.md`, `log.md`, `review.jsonl` and `transitions.jsonl` (see Retro).
+- Responsible for assessing the process output by stage and creating a report across several tasks, not after each one. Used to hone future prompts and to pick example plans.
+- Opus 5.5
+- Reads only `.tasks/`.
+- Writes only `.tasks/retro.md`
+
+The test-engineer, engineer, and technical-writer roles can collectively be referred to as authoring roles.
 
 ## Workflow
 
-&#91;embedded content: tier 2 workflow · 6 stages, 3 fault loops, 1 escalation path\]
+1. The planner works alongside the user to determine the next task and to draft the plan, creating `.tasks/<name>/` in the process.
+2. The user approves the plan with `scripts/approve.sh`, which creates a lockfile checksum for the plan, commits, then moves the task into its own worktree, named after the task, on branch `task/<name>`. The branch names the task: every script and hook reads the task from it. Outside a task branch, the planner's draft is named by `.tasks/current`, which git does not track.
+3. The user starts the runner agent in the task worktree with `claude --agent runner`. Passing `--start` to the approval script automates this step.
+4. The runner asks `scripts/next.sh` for the next role, dispatches it, and repeats. `next.sh` derives the state from the task's artefacts (see State), so nothing tracks it by hand.
+5. Each round consists of the following dispatch sequence:
+    1. The test-engineer writes acceptance tests that fail against the current code.
+    2. The engineer implements until the test suites that cover its change pass.
+    3. The technical-writer updates the docs.
+    4. The reviewer runs the full suite, checks for unrecorded decisions, rules on each logged decision, checks coverage, the judged criteria and the docs, then writes a review.
+6. On a pass, the runner writes a PR summary in chat that lists each logged decision with its location, and prompts the user for a final review. On a fail, the runner dispatches the owner of each must-fix issue, then the technical-writer, then the reviewer. After three failed rounds since the plan was last approved, the pipeline halts, and the user revises the plan to settle the open issues.
+7. The user reads the diff, the summary and the decisions. A decision or a piece of code that needs guidance becomes a revision to the plan (see Revisions). Once the user re-approves the plan, the runner dispatches the engineer with the new revisions, then the technical-writer, then the reviewer, who checks the work against the revised plan. Before raising the PR, the user runs `scripts/finish.sh`, which fails while the pipeline is not ready.
+8. The delivery-retro agent reports across several tasks on what went to plan and what was unexpected, measured against the plans and the user's revisions.
 
-The delivery lead dispatches each stage in order and routes on `verdict.json`: a code fault goes back to the developer, a test fault to the test engineer, and a doc fault to the technical writer. Tier 1 skips the test engineer and technical writer; tier 0 is the developer alone.
+General notes:
 
-1. The product owner drafts `done.md` with you. Once you approve it with `scripts/approve.sh`, it locks, and the task moves into its own worktree, named after the task folder, on branch `task/<name>`. Every later stage runs there. Pass `--start` to start the delivery lead in the new worktree. The delivery lead commits after each stage, with the task number as a prefix, for example `[002] Record review round 1: pass`.
-2. The test engineer writes acceptance tests that fail against the current code.
-3. The developer implements until every executable check passes.
-4. The technical writer updates the docs.
-5. The reviewer checks coverage, the judged criteria and the docs, then writes a verdict.
-6. On a fail, the owner of each blocking finding fixes it, the technical writer brings the docs in line with the fixes, and the reviewer runs again, up to three rounds. On a pass, the delivery lead makes a final commit whose message describes the change, for use as the pull request description, and a hook notifies you that the task is ready. The process record (checks, rounds, findings, blockers, tier) stays in the task folder.
+- Each role is responsible for committing its own contributions. A no-op is valid.
+- An authoring role that meets something the plan does not settle chooses, records a `decision`, and carries on. Only the show-stoppers in Escalation stop it.
+- Every authoring dispatch ends with at least one `decision` entry, or a `none` entry that names the plan lines every change traces to. A `none` entry is a claim the reviewer can prove false.
+- Any action taken or implementation created that is not firmly rooted in the plan must be recorded as a decision. The reviewer raises an unrecorded decision as a must-fix issue.
 
-## Tiers
+## State
 
-The product owner proposes a tier with you when `done.md` is agreed. The delivery lead can step a task up on its own; stepping down needs your approval.
+`scripts/next.sh` evaluates these tests in order and routes on the first that fails. Each test reads committed artefacts and git; none reads a stored stage. It prints one step for the runner: `approve`, `wait` for a revision that answers each blocker, `resume` an agent whose blockers a revision has answered, `dispatch` a role with the ids it must address, `halt`, or `ready`. Before the tests, it halts if the latest stage is `failed`, until the user runs `scripts/clear.sh`.
 
-| Tier | Use when | Pipeline | `done.md` |
-| --- | --- | --- | --- |
-| 0 | Existing checks decide correctness, one reasonable implementation, diff reviewable by you in minutes, cheap to undo | Developer only, with the test suite as a Stop hook | Not needed; the task line is the spec |
-| 1 | Some judgement, low blast radius | Developer, then reviewer | Short: outcome, checks, escalation triggers |
-| 2 | Ambiguous, or touches auth, payments, migrations, public APIs or data deletion, or any outcome needs an acceptance test | Full pipeline, including test engineer and technical writer | Full template |
+| Test | Derived from | When it fails |
+| --- | --- | --- |
+| approved | `plan.lockfile` matches the checksum of `plan.md` | Stop for the user's approval |
+| unblocked | no blocker is open: every `question`, and every decision the reviewer escalated, is named in the `Refs` of a revision | Stop for the user's revision |
+| resumed | the latest stage did not stop on a blocker | Resume the agent that raised the blockers |
+| revised | an engineer stage has started since each approval that added a revision answering no blocker | Dispatch the engineer, with those revisions |
+| tests ready (deferred) | acceptance tests are committed, and they fail at the base commit | Dispatch the test-engineer |
+| implemented | an engineer stage has run | Dispatch the engineer |
+| documented | no commit outside `docs/`, `**/README.md` and `.tasks/` since the technical-writer's last stage started | Dispatch the technical-writer, with its open must-fix issues |
+| reviewed | a review has started since the latest approval, and the `sha` of the current review matches HEAD outside `.tasks/` | Dispatch the reviewer |
+| passed | the current review says `pass`, and every `decision` has a `ruling` from the reviewer | Dispatch the owners of the open must-fix issues, or halt at the round cap |
 
-Promote a task to the next tier when it produces an escalation, a reviewer finding above minor, or a diff noticeably larger than expected. Size in lines is not a criterion: a one-line change to auth is tier 2.
+When every test passes, the task is ready for the user. A re-approval resets nothing: the run always ends with a review against the plan as it stands, so a revision costs only the stages it needs. A revision that answers a blocker resumes the stage that raised it. Any other revision sends the engineer the revision, and the usual round follows. A round counts against the cap only after the latest approval, so a revision starts a new count.
 
-Acceptance tests belong to tier 2 alone. On tier 1, a unit or service-level test covers an outcome line. If a tier 1 line can only be checked by an acceptance test, the reviewer raises a blocking finding against the tier, and the delivery lead steps the task up to tier 2.
+## Artefacts
 
-## Artifacts
-
-Each task gets a folder that holds all shared state. Agents read it at start and write only their own files.
+Each task gets a folder that holds all shared state, which each agent reads at session start.
 
 ```
 .tasks/042-login-rate-limit/
-  done.md         # product owner; locked once you approve it
-  facts.md        # product owner; rules, constraints, known answers
-  state.json      # delivery lead; stage, tier, round counts
-  findings.md     # reviewer; append-only
-  verdict.json    # reviewer; latest verdict
-  blockers/       # one file per question; any role adds one, nobody edits one
-  resolutions/    # one file per answer, same name as its blocker; only you write here
-tests/acceptance/ # test engineer
+    plan.md
+    plan.lockfile       # single line containing the checksum of plan.md
+    log.md              # append-only; written only by scripts/log.sh
+    review.jsonl        # one line per review; written only by scripts/review.sh
+    transitions.jsonl   # one line per stage; written only by hooks
+scripts/check.sh        # the full suite, for every task
 ```
 
-**`done.md`** has these sections: Outcome, Executable checks (commands that must all exit 0), Judged criteria, Out of scope, Escalate if. The worked example from our earlier discussion (rate-limiting `POST /login`) is the reference.
+Artefact templates are stored in `.claude/templates/`
 
-**A blocker** is one file, `blockers/D-003.md`, in a fixed shape so you can answer quickly:
+### Revisions
 
-```markdown
-# D-003 · raised by developer · 2026-11-10
+The user changes an approved plan by editing it in place, with the planner or by hand, in the task's worktree. A new Outcome line, a changed judged criterion or a widened scope goes in the section it belongs to, so the plan stays well-formed and agents keep citing lines such as `plan#outcome-4`. A changelog at the foot of the plan records each revision:
 
-Question: The acceptance test expects 429 after 5 attempts; done.md says "more than 5". Which?
-Options: (a) block on the 6th attempt (b) block on the 5th
-Recommendation: (a), matching the outcome text; the test needs changing.
-Evidence: done.md line 4; tests/acceptance/login-rate-limit.test.ts:31
+```
+## Revisions
+
+### r001
+Refs: L-004
+Adds Outcome 4: a user token shorter than 32 characters is refused.
 ```
 
-You answer with `scripts/answer.sh D-003 "<answer>"`, which prints the blocker and writes your answer to `resolutions/D-003.md`. With no id, it answers the only open blocker, and with no answer it opens `$EDITOR`. A blocker is open while no resolution file has its name, so no file ever changes after it is written. The guard hook refuses an agent write to `resolutions/` and to a blocker that already exists.
+`Refs` names the log entries or review issues the revision answers or responds to, such as a question, a decision or `I-003`. It is optional, because a revision can respond to something the user found in the code. A revision that names a blocker in `Refs` answers it. `scripts/approve.sh` refuses a re-approval that adds no revision, or whose `Refs` names an entry or issue that does not exist.
 
-**`verdict.json`** is what the delivery lead routes on:
+A revision has three entry points:
+
+1. At the user's final review, when a decision or the code needs guidance.
+2. At the round cap, when the reviewer keeps finding an issue the stages cannot fix.
+3. At a blocker, when an agent trips an escalation trigger or the reviewer escalates a decision.
+
+### log.md
+
+`log.md` records every choice, question and verdict on the task. No agent edits it directly. `scripts/log.sh` is its only writer. The script assigns the id, stamps the time, and checks the required fields for the entry's type. An entry carries no commit: it reaches git in the commit of the role that wrote it, so `git blame log.md` gives the commit of each entry.
+
+```
+## L-007 · decision · engineer · 2026-11-25T14:02Z
+Refs: plan#outcome-3
+Where: apps/cart/config/runtime.exs:13
+What: Trim whitespace on both variables, not just the token.
+Why: Outcome 3 says "refuses an empty value"; a URL of only spaces is empty in effect.
+Alternatives: trim the token only, the literal reading.
+```
+
+| Type | Required fields | Written by |
+| --- | --- | --- |
+| `observation` | What, Evidence | any role |
+| `decision` | Refs (the plan line it goes beyond), Where, What, Why, Alternatives | authoring roles |
+| `none` | Refs (the plan lines every change traces to) | authoring roles |
+| `question` | Question, Options, Recommendation, Evidence | any role |
+| `ruling` | Refs (a decision), Verdict (`accept` or `escalate`), Why (optional on `accept`) | reviewer |
+
+The reviewer rules on every decision. An `accept` can be a one-liner. An `escalate` is a blocker, like a question: its Why says what the user must decide, and the pipeline waits for a revision that names the decision or the ruling in its `Refs`. The latest ruling on a decision wins.
+
+An `observation` asks nothing of the pipeline. Any role records one, about something outside this task's work: an error in another contract, a flaky test, a check that should exist, two docs that disagree. Nothing closes it. The user reads it at review, and it may become a later task. An observation about the task's own work is a fault kept out of routing, so the reviewer raises it as an issue.
+
+An entry that needs a response stays open until something later refers to it. A question, or an escalated decision, blocks the task until a revision names it. A decision with no ruling from the reviewer leaves the review incomplete. Nothing is ever edited to close it.
+
+#### Writing to the log
+
+An agent calls the script through Bash, with the entry's fields on stdin:
+
+```
+scripts/log.sh decision --role engineer --refs plan#outcome-3 --where apps/cart/config/runtime.exs:13 <<'EOF'
+What: Trim whitespace on both variables, not just the token.
+Why: Outcome 3 says "refuses an empty value"; a URL of only spaces is empty in effect.
+Alternatives: trim the token only, the literal reading.
+EOF
+```
+
+The script prints the new entry's id. If a required field is missing, it exits non-zero with the reason, and the agent corrects the entry and calls it again. When the options give every required field, as in `scripts/log.sh none --role engineer --refs plan#outcome-1`, the script reads nothing from stdin. After a `question` or an `escalate`, it tells the agent to stop and report `blocked`.
+
+A subagent cannot carry its own environment, so the agent names its role with `--role`. The stop gate checks that claim: every new entry must carry the role the hook reports for the stopping agent. A PreToolUse hook denies Edit and Write on `log.md`, and the stop gate's prefix check catches a change made any other way.
+
+#### Reading the log
+
+An agent reads `log.md` at session start. As it grows, the script gives narrower views:
+
+- `scripts/log.sh open` lists each blocker no revision names, and each decision without a ruling.
+- `scripts/log.sh show L-007` prints one entry, every entry that refers to it, and every revision that names it.
+- `scripts/log.sh stage-diff L-007` prints the diff of the stage that wrote the entry, from its `start_sha` to the commit that holds it. This is how the reviewer tests a `none` entry.
+
+| Role | Reads |
+| --- | --- |
+| engineer | open issues it owns, revisions it is sent, and earlier decisions, so it stays consistent with them |
+| technical-writer | decisions, as candidates for an ADR, and open issues it owns |
+| reviewer | decisions to rule on, `none` entries to test, the plan's revisions, and the previous review's open issues |
+| runner | nothing directly; `scripts/next.sh` reads the blockers |
+
+The reviewer reads the diff before the log, so the engineer's reasoning does not anchor its judgement. Only its prompt can enforce this order.
+
+### review.jsonl
+
+`review.jsonl` holds one line per review, and the last line is the current review, which the runner routes on. The reviewer writes it only through `scripts/review.sh`, and a PreToolUse hook denies Edit and Write on it.
 
 ```json
-{
-  "status": "pass | fail | blocked",
-  "round": 2,
-  "findings": [
-    {"id": "F-4", "severity": "blocking | minor", "owner": "developer | test-engineer",
-     "criterion": "Judged criterion 2", "evidence": "src/login.ts:88"}
-  ]
-}
+{"sha": "a1b2c3d", "status": "fail", "at": "2026-11-25T15:10:00Z", "issues": [{"id": "I-003", "state": "open", "severity": "must-fix", "owner": "engineer", "criterion": "plan#outcome-2", "evidence": "apps/cart/lib/cart/router.ex:88 returns 500 for an empty body", "reproduce": "curl -X POST localhost:4000/v1/carts -d ''"}]}
 ```
 
-Only `blocking` findings stop the task. Minor findings stay in `findings.md` for you to see.
+An issue is a fault in this task's work. It names the criterion the work fails and the role that must fix it, either the engineer or the technical-writer. A `minor` issue is still a fault, just not one worth another round, so only `must-fix` issues route. Issues never reach the user unless the stages cannot fix them: the round cap halts the pipeline and lists them, and the PR summary lists the minor ones.
+
+The reviewer passes the script the review's issues as a JSON array on stdin. An issue it carries forward gives its `id` and a `state` of `fixed` or `open`. A new issue gives every field but `id`, and the script assigns the next `I-NNN`.
+
+```
+scripts/review.sh write --sha a1b2c3d --status fail <<'EOF'
+[{"id": "I-003", "state": "fixed"},
+ {"severity": "must-fix", "owner": "engineer", "criterion": "scripts/check.sh", "evidence": "mix test: 2 failures", "reproduce": "scripts/check.sh"}]
+EOF
+```
+
+The script refuses a review that drops an issue the previous review left open, a `sha` whose code differs from HEAD, or a status that disagrees with the issues: `fail` while a must-fix issue is open, `pass` otherwise, and `blocked` only while a blocker is open. A stage writes at most one review: a second call in the same stage replaces the uncommitted line. `scripts/review.sh open` lists the current review's open issues, and `scripts/review.sh show I-003` prints one issue's state in every review that holds it.
+
+### transitions.jsonl
+
+One line per stage, appended by hooks. It holds the facts the other artefacts cannot give: when a stage started, which session ran it, and what it cost.
+
+```json
+{"role": "engineer", "agent_id": "...", "start_sha": "a1b2c3d", "outcome": "done | blocked | failed", "plan_hash": "...", "at": "2026-11-25T14:02:00Z", "model": "...", "in": 0, "out": 0, "cache_read": 0, "cache_write": 0, "ms": 0}
+```
+
+The commit that adds a line ends the stage, so `start_sha` up to that commit is the stage's exact diff. A blocked stage's `agent_id` is how the runner resumes the agent that raised the blocker. A reviewer's line also records its review's `status` and how many must-fix issues are open, which is how `next.sh` counts failed rounds. A `failed` line carries the gate's last `reason`, and `scripts/clear.sh` appends a `cleared` line for the same role.
+
+Each time a stop gate sends an agent back, the hook keeps a line naming the gate, such as `{"gate": "paths", "role": "engineer", ...}`, and writes it to `transitions.jsonl` just before the stage's line. A gate line has no `outcome`, so routing skips it.
+
+When a stop is allowed, the SubagentStop hook commits the line itself:
+
+1. Run the stop gates. If any gate rejects the stop, write no line.
+2. Append the line.
+3. If HEAD has moved past `start_sha`, the role has committed, so amend the line into that commit with `git commit --amend --no-edit --only <task>/transitions.jsonl`. A blocked stage commits `log.md` with the line, so its blocker is on record, and a blocked reviewer also commits `review.jsonl`. Only a `done` reviewer line records `must_fix`.
+4. If HEAD has not moved, the stage changed nothing, so commit the line on its own.
+
+`--only` limits the commit to the line, so the hook never sweeps up other changes. The amend changes the role's commit hash, but the agent has already stopped, so nothing refers to the old hash. No hook records where a stage starts. `start_sha` is worked out: it is the latest commit that recorded a stage or approved the plan. Each of those ends what came before it, so everything after it belongs to the stage now running. A boundary is recognised by its content, not its message. An approval changes only `plan.md` and `plan.lockfile`, adding `log.md` on the first approval, and the lockfile holds the plan's checksum. A stage's commit appends to `transitions.jsonl`, and the last line it appends records a stage that started at the previous boundary. Any other commit that touches these files stays inside the stage's diff, where the path gate sees it.
+
+A resumed agent carries on the stage it blocked: its decision or `none` counts from the blocked stage's `start_sha`.
+
+A stage must end with a clean working tree, so no role leaves its work for the next role to commit. The exception is a stage that stops on a blocker: its work in progress stays uncommitted, and the resumed agent finishes and commits it. If the runner cannot reach that agent, it dispatches the role afresh, and the brief tells the new agent to inspect the uncommitted work before anything else.
+
+### scripts/check.sh
+
+One project-wide script that runs the full suite, so each task meets the same checks. Each agent runs the suites that cover its own work as it goes. The reviewer runs the full suite at the end through `scripts/run-checks.sh`, which caches a pass for the code at HEAD, and its stop gate runs it again unless that cache already holds a pass: a failing suite is a must-fix issue, so the review cannot pass. Linking each Outcome line to a test is deferred until the repo has more substance; until then, the reviewer judges coverage. No role may change the script. A role that needs a new check records an `observation`, and the user adds it.
+
+### Retro
+
+Until the delivery-retro role exists, the retro is a query over the plans, logs, reviews and transitions of every task:
+
+- decisions per task
+- revisions per task, by entry point, and the decisions they respond to
+- unrecorded decisions the reviewer caught, from the `criterion` of each issue in `review.jsonl`
+- the plan lines that produced decisions; a plan that produces few is a candidate example plan
+- tokens and time per role
+- stop gate rejections per task, by gate and role
 
 ## Enforcement in Claude Code
 
-Each role is a file in `.claude/agents/`, with its tool list from the Roles table. The delivery lead runs as the main session (`claude --agent delivery-lead`), and its `tools: Agent(product-owner, test-engineer, developer, reviewer, technical-writer)` line limits what it can dispatch. Anything that must not be skipped is a hook, not an instruction.
+Each role is a file in `.claude/agents/`, which defines the agent's skills, behaviours, and outputs. Each agent is granted access to the minimum amount of tooling required to function. Anything that requires enforcement is a hook or a script, not a prompt.
+
+The hooks catch an agent's mistakes. With Bash on every role, they cannot stop an agent that sets out to work around them; the reviewer and the user catch anything deliberate.
+
+Enforcement has three layers:
+
+1. **Prevent**, with PreToolUse hooks, only what cannot be undone afterwards.
+2. **Gate at stop**, with SubagentStop hooks, everything a command can check. Each role commits its own work, so the diff from a stage's `start_sha` holds everything that role did, whatever tool made the change.
+3. **Judge**, through the reviewer, what no command can check: above all, a change that traces to neither the plan nor a logged decision.
 
 | Rule | Hook | Scope | Action on failure |
 | --- | --- | --- | --- |
-| `done.md` and `facts.md` are locked after approval | PreToolUse on Edit, Write | All agents | Exit 2: block, tell the agent to raise a blocker |
-| Acceptance tests are read-only after the test engineer finishes | PreToolUse on Edit, Write for `tests/acceptance/` | Developer, reviewer | Exit 2 |
-| Test engineer cannot read the implementation | PreToolUse on Read, Grep for source paths | Test engineer | Exit 2 |
-| Developer cannot finish with failing checks | SubagentStop, matched to developer | Developer | Run the executable checks from `done.md`; exit 2 with the failures |
-| Reviewer must leave a valid verdict | SubagentStop, matched to reviewer | Reviewer | Validate `verdict.json` against the schema; exit 2 if invalid |
-| Delivery lead cannot end without an outcome | Stop | Delivery lead | Block unless a pass verdict plus a final commit at stage `ready`, or an open blocker, exists |
-| You hear about blocks | Notification and Stop | Delivery lead | Desktop or phone notification, `<NNN> <role>: <status>` with no body, for example `002 delivery-lead: blocked D-001` |
+| No irreversible action: no push, nothing sent outside the repo, no data deletion | PreToolUse on Bash | All | Exit 2: block, tell the agent to raise a question |
+| No agent runs the user's scripts, `scripts/approve.sh` and `scripts/clear.sh` | PreToolUse on Bash | All, the planner included | Exit 2 |
+| The runner makes no git write and writes nothing under `.tasks/` | PreToolUse on Bash | runner | Exit 2 |
+| Each role changes only the paths its Writes list allows; no role changes `plan.md`, `plan.lockfile`, `transitions.jsonl`, `scripts/`, `.claude/`, `CLAUDE.md`, or an existing ADR beyond its Status line | SubagentStop, diff from `start_sha` | All | Exit 2 with the paths outside the role's list |
+| No direct edit of `log.md`, `review.jsonl`, `transitions.jsonl` or `plan.lockfile`; no role but the planner edits `plan.md`; no agent edits `scripts/`, `.claude/` or `CLAUDE.md`, the rules the gates run | PreToolUse on Edit, Write | All | Exit 2: tell the agent to use `scripts/log.sh` or `scripts/review.sh`, or to record an observation |
+| `log.md` and `review.jsonl` only grow, and each new log entry carries the stopping role | SubagentStop | All | Exit 2 |
+| An authoring dispatch records a `decision` or a `none` | SubagentStop | Authoring roles | Exit 2 |
+| Reviewer cannot pass a failing suite | SubagentStop | reviewer | Run `scripts/check.sh`, unless it has already passed for this code; if it fails, block unless the status is `fail` and an open must-fix issue has the criterion `scripts/check.sh` |
+| Reviewer must leave a valid verdict on the current code, with a ruling on every decision | SubagentStop | reviewer | Check that the stage wrote one review, that it carries forward every open issue, that its `sha` matches HEAD, and that every decision has a ruling; exit 2 if any fails |
+| Runner cannot end without an outcome | Stop | runner | Block unless `next.sh` reports the task ready, waiting for a revision, halted, or awaiting approval |
+| Unsolved problems are raised as questions | Notification and Stop | runner | Desktop notification, "<NNN> <role>: <step>" with no body, naming the role whose stage led there and the step from `next.sh`, for example "002 engineer: wait L-014" |
+| Each stage is recorded | SubagentStop | All | Never blocks. When a stop is allowed, SubagentStop appends one line to `transitions.jsonl`, with usage summed from the agent's transcript, and commits it (see transitions.jsonl); a resumed agent gets its own line |
+| A stage ends with a clean working tree, unless it stops on a blocker | SubagentStop | All | Exit 2: tell the agent to commit its work |
+| Acceptance tests are read-only after the test-engineer finishes (deferred) | SubagentStop, diff from `start_sha` | engineer, technical-writer, reviewer | Exit 2 |
+| test-engineer cannot read the implementation (deferred) | PreToolUse on Read, Grep for source paths | test-engineer | Exit 2 |
 
-Every Stop and SubagentStop hook checks `stop_hook_active` and lets the agent stop on a second attempt, so a broken check cannot loop forever. Round caps live in `state.json`: after three failed rounds on one stage, the delivery lead escalates instead of retrying.
+A stop gate sends an agent back at most three times per dispatch, so a broken check cannot loop forever. After the third, it lets the agent stop, records the stage as `failed`, and `next.sh` halts the pipeline until the user fixes the cause and runs `scripts/clear.sh`. The round count comes from `transitions.jsonl`, from the latest approval on: after three failed rounds, the runner halts instead of retrying.
 
 ## Escalation triggers
 
-An agent must raise a blocker and return `blocked` when any of these happen. Everything else it handles itself.
+An agent raises a `question` in `log.md` and returns `blocked` only when one of these happens:
 
-- The spec is ambiguous, or two lines of `done.md` conflict.
-- A test seems to contradict `done.md`.
-- The work needs something listed as out of scope, or a file outside the expected area.
-- A new dependency, schema change, or public API change is needed and `done.md` doesn't cover it.
-- An action is irreversible (data deletion, a migration, anything pushed outside the repo).
-- A stage fails three rounds in a row.
-- Anyone wants to lower the tier or relax `done.md`.
+- The work changes scope: it needs something `plan.md` lists as out of scope, or it would relax or extend `plan.md`.
+- The work conflicts with the plan: two lines of `plan.md` conflict, or a test contradicts it.
+- An action is irreversible: data deletion, a migration, anything pushed outside the repo.
+- A new dependency or a public API change is needed and `plan.md` doesn't cover it.
 
-The delivery lead surfaces each blocker unedited. It can give its own recommendation in its message to you, but only you answer a blocker. When you answer, the delivery lead resumes the agent that raised it, so the question costs no re-reading. `state.json` records which agent that is.
+Everything else, an ambiguous line of the plan included, is a decision: choose, record, carry on. The reviewer also blocks when it escalates a decision for the user to make. The runner halts when three rounds fail after the latest approval, or a role hits its retry cap.
 
-## Open questions
+The runner surfaces each blocker unedited. It can give its own recommendation in its message, but the user answers by revising the plan and re-approving it with `scripts/approve.sh`. Once a revision names every blocker, the runner resumes the agent that raised them, using the `agent_id` in `transitions.jsonl`, so the blocker costs no re-reading.
 
-- [ ] Is the product owner an agent in a chat with you, or a session you start by hand for each task?
-- [x] Should the developer work in a git worktree, so parallel tasks don't collide? Yes: the whole pipeline for a task runs in one worktree, named after the task folder.
-- [x] Does the delivery lead open the PR itself, or leave a branch for you to open it? Neither, for now: it leaves a branch whose final commit message describes the change, and you are notified that it is ready.
-- [ ] Is three rounds the right cap, and should it differ by stage?
-- [ ] Where do notifications go: desktop, phone, or a Slack channel?
-- [ ] At what point does the delivery lead become a shell script calling each role headlessly (`claude -p --agent …`)? `--agent` works with `-p`: a probe session ran that way.
-- [ ] Should one task's implementation be split across parallel developers, one per service? They could run as parallel subagents, or as an agent team so they can coordinate while they work. Before choosing a team: confirm that hooks in project settings, keyed on `agent_type`, and a `TeammateIdle` hook enforce the developer's rules for teammates, since teammates skip their definition's `hooks`. Either way, each slice's writable paths are enforced, each slice gets its own checks, and `checks.sh` stays the gate for the whole task. A change to the contract between services is a blocker. Acceptance tests stay before code, and unit tests stay with the developer.
+## Experiments
+
+To test whether the team beats a single agent, run one or two tasks a second time with a single agent on the same locked plan, in a parallel worktree. Compare the decisions logged, the unrecorded decisions found, and the user's revisions at review.

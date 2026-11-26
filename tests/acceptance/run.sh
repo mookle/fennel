@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stand-in acceptance test runner. It runs every *.test.sh file in this folder
 # and fails if any of them fails. Replace it when the project has a real
-# acceptance suite; .claude/team.conf names the command (ACCEPTANCE_CMD).
+# acceptance suite; scripts/check.sh runs it.
 set -uo pipefail
 cd "$(dirname "$0")"
 

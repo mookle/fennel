@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Run by the user, never by an agent. Approves a task definition.
+# Run by the user, never by an agent. Approves a task's plan.
 #
 # First approval, run in the main tree:
-#   1. records hashes of done.md, facts.md and checks.sh in LOCKED,
+#   1. writes the checksum of plan.md to plan.lockfile,
 #   2. creates a worktree named after the task folder, on branch task/<name>,
 #      cut from the base branch,
 #   3. moves the task folder into the worktree and commits it there.
 # The pipeline then runs in that worktree.
 #
-# Re-approval, run inside the task's worktree after you change the
-# definition: records the new hashes and commits them.
+# Re-approval, run inside the task's worktree after you change plan.md:
+# writes the new checksum and commits it. The pipeline then starts again on
+# the revised plan.
 #
-# Usage: scripts/approve.sh [--start] [task-name]   (defaults to .tasks/current)
-#   --start: on first approval, start the delivery lead in the new worktree.
-#            Re-approval ignores it.
+# Usage: scripts/approve.sh [--start] [task-name]
+#   The task defaults to the one the branch names, task/<name>, or else to
+#   .tasks/current.
+#   --start: on first approval, start the runner in the new worktree.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -36,33 +38,53 @@ WORKTREE_ROOT=""
 [ -f .claude/team.conf ] && source .claude/team.conf
 [ -n "$WORKTREE_ROOT" ] || WORKTREE_ROOT="../$(basename "$PWD")-worktrees"
 
-name="${1:-$(tr -d '[:space:]' < .tasks/current 2>/dev/null || true)}"
+current="$(git branch --show-current)"
+if [[ "$current" == task/* ]]; then default="${current#task/}"; else default="$(tr -d '[:space:]' < .tasks/current 2>/dev/null || true)"; fi
+name="${1:-$default}"
 [ -n "$name" ] || die "No task named, and .tasks/current is missing."
 [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "Not a task folder name: $name"
 dir=".tasks/$name"
-[ -d "$dir" ] || die "No such task: $dir"
+[ -f "$dir/plan.md" ] || die "No plan: $dir/plan.md"
 branch="task/$name"
-# Process commits carry the task number, for example [002].
 tag="[${name%%-*}]"
 
 if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
-lock() { ( cd "$1" && $sum done.md facts.md checks.sh > LOCKED ); }
+lock() { $sum "$1/plan.md" | cut -d' ' -f1 > "$1/plan.lockfile"; }
 
-# Re-approval inside the task's worktree.
-if [ "$(git branch --show-current)" = "$branch" ]; then
+# Re-approval inside the task's worktree. The revised plan must add at least
+# one revision to its Revisions section, and every id a revision names must
+# exist in the log or the reviews.
+if [ "$current" = "$branch" ]; then
+  # shellcheck disable=SC1091
+  source .claude/hooks/lib.sh
+  git diff --quiet HEAD -- "$dir/plan.md" && die "plan.md has not changed since it was last approved."
+  new="$(comm -13 <(git show "HEAD:$dir/plan.md" | plan_revisions - | cut -f1 | sort) <(plan_revisions "$dir/plan.md" | cut -f1 | sort))"
+  [ -n "$new" ] || die "The revised plan adds no revision. Add one under ## Revisions: a ### rNNN heading, an optional Refs: line naming the log entries or issues it answers, and what changed."
+  for r in $new; do
+    [[ "$r" =~ ^r[0-9]{3}$ ]] || die "Revision headings are ### rNNN, such as ### r001, not '$r'."
+  done
+  dup="$(plan_revisions "$dir/plan.md" | cut -f1 | sort | uniq -d)"
+  [ -z "$dup" ] || die "Two revisions share an id: $dup"
+  for ref in $(plan_revisions "$dir/plan.md" | awk -F'\t' -v new=" $(echo $new) " 'index(new, " " $1 " ") { print $2 }'); do
+    [ "$ref" = - ] && continue
+    case "$ref" in
+      L-*) log_tsv "$dir/log.md" | cut -f1 | grep -qxF "$ref" || die "A revision names $ref, which is not in the log." ;;
+      I-*) [ -f "$dir/review.jsonl" ] && jq -r '.issues[].id' "$dir/review.jsonl" | grep -qxF "$ref" || die "A revision names $ref, which is in no review." ;;
+      *) die "A revision names '$ref'. Refs names log entries (L-NNN) or review issues (I-NNN)." ;;
+    esac
+  done
   lock "$dir"
-  echo "$name" > .tasks/current
-  git add "$dir" .tasks/current
-  git commit -q -m "$tag Approve task $name" || true
-  echo "Locked $dir again. Tell the delivery lead to resume."
+  git add "$dir/plan.md" "$dir/plan.lockfile"
+  git commit -q --only -m "$tag Approve the revised plan for $name" -- "$dir/plan.md" "$dir/plan.lockfile" || true
+  echo "Approved the revised plan. Tell the runner to carry on."
   exit 0
 fi
 
 # First approval, from the main tree.
 git rev-parse -q --verify "refs/heads/$BASE_BRANCH" >/dev/null \
   || die "Base branch '$BASE_BRANCH' does not exist. Set BASE_BRANCH in .claude/team.conf."
-git cat-file -e "$BASE_BRANCH:.claude/hooks/guard.sh" 2>/dev/null \
-  || die "The agent team files are not on '$BASE_BRANCH'. Commit them there first: the worktree is cut from '$BASE_BRANCH' and needs the hooks."
+git cat-file -e "$BASE_BRANCH:scripts/next.sh" 2>/dev/null \
+  || die "The agent team files are not on '$BASE_BRANCH'. Merge them there first: the worktree is cut from '$BASE_BRANCH' and needs the hooks."
 git rev-parse -q --verify "refs/heads/$branch" >/dev/null \
   && die "Branch $branch already exists. To re-approve, run this script inside the task's worktree."
 wt="$WORKTREE_ROOT/$name"
@@ -77,26 +99,19 @@ mkdir -p "$WORKTREE_ROOT"
 git worktree add -q -b "$branch" "$wt" "$BASE_BRANCH"
 wt="$(cd "$wt" && pwd)"
 
-# Copy the definition across, without the hooks' scratch folder.
 mkdir -p "$wt/$dir"
-for f in "$dir"/*; do
-  cp -R "$f" "$wt/$dir/"
-done
-echo "$name" > "$wt/.tasks/current"
+cp "$dir/plan.md" "$dir/plan.lockfile" "$wt/$dir/"
+if [ -f "$dir/log.md" ]; then cp "$dir/log.md" "$wt/$dir/"; else cp .claude/templates/log.md "$wt/$dir/"; fi
 # Local, untracked permission rules do not follow a checkout. Copy them over.
 [ -f .claude/settings.local.json ] && cp .claude/settings.local.json "$wt/.claude/settings.local.json"
 
-git -C "$wt" add "$dir" .tasks/current
+git -C "$wt" add "$dir"
 git -C "$wt" commit -q -m "$tag Approve task $name"
 
 # The task now lives on its branch. Remove the draft from the main tree.
 rm -rf "${dir:?}"
 if [ "$(tr -d '[:space:]' < .tasks/current 2>/dev/null || true)" = "$name" ]; then
-  if git ls-files --error-unmatch .tasks/current >/dev/null 2>&1; then
-    git checkout -q -- .tasks/current
-  else
-    rm -f .tasks/current
-  fi
+  rm -f .tasks/current
 fi
 
 cat <<MSG
@@ -109,12 +124,12 @@ Accept the trust prompt for the new folder, or the role hooks will not run.
 MSG
 
 if [ "$start" = 1 ]; then
-  echo "Starting the delivery lead."
-  cd "$wt" && exec claude --agent delivery-lead
+  echo "Starting the runner."
+  cd "$wt" && exec claude --agent runner
 fi
 
 cat <<MSG
 
 Start the pipeline with:
-  cd "$wt" && claude --agent delivery-lead
+  cd "$wt" && claude --agent runner
 MSG
