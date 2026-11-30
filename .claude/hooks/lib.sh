@@ -326,7 +326,7 @@ path_allowed() {
   case "$role" in
     engineer)
       case "$p" in
-        apps/*|tests/*|contracts/*) return 0 ;;
+        apps/*|tests/*|contracts/*|rabbitmq/*) return 0 ;;
         .*) return 1 ;;  # a dotfile at the root, such as .gitignore
         */*) return 1 ;;
         *) return 0 ;;   # a file at the repository root

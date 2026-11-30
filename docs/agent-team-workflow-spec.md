@@ -43,7 +43,7 @@ A team of Claude Code agents takes a task from approved spec to a review-ready b
 - Responsible for implementation and tests, including acceptance tests while the test-engineer is deferred. Runs the test suites that cover what it changed, and iterates until they pass.
 - Opus 5.5
 - Reads the entire project.
-- Writes `apps/*`, `tests/`, `contracts/`, files at the repository root such as `compose.yaml` except `CLAUDE.md` and dotfiles such as `.gitignore`, and entries in `log.md` through `scripts/log.sh`.
+- Writes `apps/*`, `tests/`, `contracts/`, `rabbitmq/`, files at the repository root such as `compose.yaml` except `CLAUDE.md` and dotfiles such as `.gitignore`, and entries in `log.md` through `scripts/log.sh`.
 - Must not write to `plan.md`
 
 ### technical-writer

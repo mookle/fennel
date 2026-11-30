@@ -1,7 +1,7 @@
 # The whole Fennel stack (ADR-0033). Each service gets its own Postgres
 # container and its own named volume, so no service can reach another
-# service's data (ADR-0002). RabbitMQ joins as one service when cart and
-# order arrive (ADR-0006).
+# service's data (ADR-0002). RabbitMQ is one service, rabbitmq, and carries
+# the events between services (ADR-0006).
 
 name: fennel
 
@@ -79,5 +79,41 @@ services:
       retries: 10
       start_period: 10s
 
+  rabbitmq:
+    image: rabbitmq:4-management
+    # A fixed hostname fixes the node name, rabbit@rabbitmq, so the node
+    # finds its own data in the volume when the container is recreated.
+    hostname: rabbitmq
+    # Each service has its own broker user, as each caller of product has its
+    # own token (ADR-0033). dev is the operator user, for the management UI
+    # and the acceptance tests. The definitions file holds only a hash of each
+    # password. These passwords are for local use only:
+    #   cart     cart-password
+    #   order    order-password
+    #   product  product-password
+    #   dev      dev-password
+    # Every service user has configure, write and read permission .* on the
+    # vhost. That is provisional, and is to be evaluated later.
+    ports:
+      # Only the management UI, on loopback, so nothing off the host reaches
+      # it. Services reach AMQP on the Compose network at rabbitmq:5672, so
+      # nothing publishes 5672 on the host.
+      - "127.0.0.1:15672:15672"
+    volumes:
+      # The broker loads the exchange, the queues, their bindings and the
+      # users from the definitions file at start (rabbitmq/rabbitmq.conf).
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-fennel.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # Succeeds once the node has booted, which includes loading the
+      # definitions, and its listeners accept connections.
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
 volumes:
   product-db-data:
+  rabbitmq-data:

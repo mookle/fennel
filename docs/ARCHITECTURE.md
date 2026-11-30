@@ -88,6 +88,7 @@ See `contracts/product.openapi.yaml` for the REST contract and `contracts/events
 ├── contracts/                  # source of truth for cross-service wire formats
 │   ├── product.openapi.yaml
 │   └── events.md               # JSON Schemas per event
+├── rabbitmq/                   # broker config and definitions file
 ├── compose.yaml                # the whole stack: services, databases, broker
 └── docs/
     ├── ARCHITECTURE.md         # this file
@@ -103,7 +104,7 @@ See `contracts/product.openapi.yaml` for the REST contract and `contracts/events
 
 - **Docker Compose** runs the stack, and it is the only environment this build targets. There is no cloud target, no Kubernetes, no Terraform and no Helm. `compose.yaml` at the repository root defines every container and the network between them.
 - Each service owns its **own Postgres container** and its own named volume, at Postgres 18 or later, which the `uuidv7()` default on every id column needs (ADR-0024). No service reaches another service's database, and the container boundary enforces it (ADR-0002).
-- **RabbitMQ** is one Compose service, which arrives with `cart` and `order` (ADR-0006).
+- **RabbitMQ** is one Compose service, `rabbitmq` (ADR-0006). At start it loads its topology and its users from a definitions file in `rabbitmq/` (ADR-0034). `contracts/events.md` describes the exchange and the queues. `product`, `cart` and `order` each have their own broker user.
 - A service reaches another service by its Compose service name, and a bearer token guards the call (ADR-0008, ADR-0033).
 - CI builds one container image per service. CI also runs contract tests against `contracts/`. The tests validate the OpenAPI examples against their own schemas. They check that the handlers in `product` return schema-conforming responses. They also derive the test doubles for `cart` from those examples instead of from hand-written payloads (ADR-0015).
 

@@ -38,7 +38,7 @@ You work in the task's worktree, on its branch. Do not create another worktree o
 
 - Implement the behaviour. Never special-case a test, weaken an assertion, or skip a check.
 - Write unit tests next to the existing ones. For an Outcome line that crosses services or needs the running stack, write an acceptance test in `tests/acceptance/`, named after the behaviour it covers, for example `list-skus.test.sh` (see `tests/acceptance/README.md`).
-- You write `apps/`, `tests/`, `contracts/`, and files at the repository root except `CLAUDE.md` and dotfiles such as `.gitignore`. A hook makes you undo a change anywhere else.
+- You write `apps/`, `tests/`, `contracts/`, `rabbitmq/`, and files at the repository root except `CLAUDE.md` and dotfiles such as `.gitignore`. A hook makes you undo a change anywhere else.
 - Follow `CLAUDE.md`, the codebase's conventions, and the Facts in `plan.md`.
 
 ## Record your choices

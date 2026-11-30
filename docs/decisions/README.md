@@ -54,3 +54,4 @@ Add a new file under `docs/decisions/` in the format `XXXX-title-slug.md`, where
 | [0031](0031-absent-amount-is-a-separate-type.md) | An absent amount is a separate type | Accepted |
 | [0032](0032-amount-and-currency-are-one-value.md) | An amount and its currency are one value | Accepted |
 | [0033](0033-docker-compose-is-the-only-environment.md) | Docker Compose is the only environment | Accepted |
+| [0034](0034-broker-topology-from-definitions-file.md) | The broker loads its topology from a definitions file | Accepted |

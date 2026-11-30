@@ -7,6 +7,8 @@ Two events cross a boundary in this build. RabbitMQ carries both (ADR-0006).
 | `purchase.submitted` | `cart` | `order` | intent to obligation (ADR-0013) |
 | `order.accepted` | `order` | `product` | commitment to stock (ADR-0005) |
 
+Every event goes to one durable `topic` exchange, `fennel.events`, with the event name as its routing key. Each consumer of an event has its own durable quorum queue, named `<consumer>.<event>` and bound to `fennel.events` with the event's routing key: `order.purchase.submitted` and `product.order.accepted`. The broker loads this topology at start from `rabbitmq/definitions.json`.
+
 `placed` is an order state, not an event. Nothing consumes one, so `order` emits none. A fuller build emits several order lifecycle events, each with more than one consumer, for example comms, analytics and seller dashboards.
 
 ## Delivery semantics

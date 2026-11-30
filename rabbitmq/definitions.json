@@ -1,0 +1,82 @@
+{
+  "users": [
+    {
+      "name": "cart",
+      "password_hash": "TDYZhw+L2MH2nW7tvzLQ3YsZ4mreozon/o9P5AsKn+5g97RT",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "order",
+      "password_hash": "3ia/5xNOyXfTeGz0Vu+A0eQn6ZqkB5u3BzYCxl+JU3/u9pq5",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "product",
+      "password_hash": "seKFvpAp4YPZGNfqT4thO3DLZiCBMrULnZC3k8wjz/1GQ3hx",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    },
+    {
+      "name": "dev",
+      "password_hash": "il0c5cLfzP889ANYoMWU86AfvCIqqp03bOFxRBxfxhm6X4Jn",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ["administrator"]
+    }
+  ],
+  "vhosts": [
+    { "name": "/" }
+  ],
+  "permissions": [
+    { "user": "cart", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" },
+    { "user": "order", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" },
+    { "user": "product", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" },
+    { "user": "dev", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" }
+  ],
+  "exchanges": [
+    {
+      "name": "fennel.events",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "order.purchase.submitted",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    },
+    {
+      "name": "product.order.accepted",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    }
+  ],
+  "bindings": [
+    {
+      "source": "fennel.events",
+      "vhost": "/",
+      "destination": "order.purchase.submitted",
+      "destination_type": "queue",
+      "routing_key": "purchase.submitted",
+      "arguments": {}
+    },
+    {
+      "source": "fennel.events",
+      "vhost": "/",
+      "destination": "product.order.accepted",
+      "destination_type": "queue",
+      "routing_key": "order.accepted",
+      "arguments": {}
+    }
+  ]
+}
