@@ -78,7 +78,7 @@ Two more statuses are named here so a fuller build reuses the words, and both st
 
 ## Persistence
 
-`order` owns its own Postgres database (ADR-0009): `orders`, `order_skus`, `order_status_history` and `processed_events`. No service queries another's database.
+`order` owns its own Postgres database (ADR-0002): `orders`, `order_skus`, `order_status_history` and `processed_events`. No service queries another's database.
 
 ## Out of scope
 

@@ -74,7 +74,7 @@ Checkout depends on `product` being available. This build accepts that.
 
 ## Persistence
 
-`cart` owns its own Postgres database (ADR-0009). It holds the cart snapshots and the `purchases` table. No service queries another's database.
+`cart` owns its own Postgres database (ADR-0002). It holds the cart snapshots and the `purchases` table. No service queries another's database.
 
 ## Out of scope
 
