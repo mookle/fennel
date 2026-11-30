@@ -10,6 +10,11 @@ defmodule Cart.Router do
   echoes the request's `sku_id` and `quantity`, and checkout always returns the
   same `purchase_id`. `contracts/cart.openapi.yaml` uses the same values in its
   examples.
+
+  Adding a CartItem calls `GET /skus:batchGet` on `product` through
+  `Cart.ProductClient`, with the request's `sku_id`, and ignores the answer.
+  When `product` is down or rejects the call, the add fails with 502 and the
+  error code `product_unavailable`. Creating a Cart and checkout call nothing.
   """
 
   use Plug.Router
@@ -39,7 +44,17 @@ defmodule Cart.Router do
 
   post "/v1/carts/:_id/items" do
     item = Map.take(conn.body_params, ["sku_id", "quantity"])
-    send_json(conn, 201, item)
+
+    case Cart.ProductClient.batch_get([sku_id_param(conn.body_params)]) do
+      {:ok, _batch} ->
+        send_json(conn, 201, item)
+
+      {:error, _reason} ->
+        send_json(conn, 502, %{
+          code: "product_unavailable",
+          message: "The product service is unavailable or rejected the request."
+        })
+    end
   end
 
   post "/v1/carts/:_id/checkout" do
@@ -48,6 +63,17 @@ defmodule Cart.Router do
 
   match _ do
     send_resp(conn, 404, "")
+  end
+
+  # cart validates no input, so it passes the sku_id on to product as it came,
+  # and product's 400 answers a bad one. A missing sku_id goes as an empty
+  # value, and a value that is not a string goes as its JSON text.
+  defp sku_id_param(params) do
+    case Map.get(params, "sku_id") do
+      sku_id when is_binary(sku_id) -> sku_id
+      nil -> ""
+      other -> JSON.encode!(other)
+    end
   end
 
   defp send_json(conn, status, body) do

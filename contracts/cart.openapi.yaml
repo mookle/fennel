@@ -9,8 +9,11 @@ info:
     no input. Creating a Cart always returns the same cart id, adding a
     CartItem echoes the request's sku_id and quantity, and checkout always
     returns the same purchase_id. Any cart id in the path gets the same
-    answer. The examples carry the fixed values. The API takes no auth for
-    now, because no ADR names a caller of cart.
+    answer. The examples carry the fixed values. Adding a CartItem calls the
+    product service to resolve the sku_id, and ignores the answer. When that
+    call fails, because product is down or rejects it, the add returns 502.
+    Creating a Cart and checkout call nothing. The API takes no auth for now,
+    because no ADR names a caller of cart.
 servers:
   - url: http://cart:4000/v1
     description: Base URL on the Compose network, where `cart` is the service name
@@ -40,7 +43,13 @@ paths:
     post:
       tags: [carts]
       summary: Add a CartItem to a Cart
-      description: The facade echoes sku_id and quantity from the request, for any cart id.
+      description: >
+        The facade calls GET /skus:batchGet on the product service with the
+        request's sku_id, and ignores the answer. When product answers 200,
+        the facade echoes sku_id and quantity from the request, for any cart
+        id. When the call fails for any reason, including a 400 from product
+        for a sku_id that is missing or not a UUID, the add returns 502. cart
+        itself validates no input.
       requestBody:
         required: true
         content:
@@ -56,6 +65,16 @@ paths:
               schema: { $ref: '#/components/schemas/CartItem' }
               examples:
                 default: { $ref: '#/components/examples/CartItemAdd' }
+        '502':
+          description: >
+            The call to product failed: product could not be reached, kept
+            answering a server error, or answered anything other than 200.
+            The body never passes on product's status or answer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                default: { $ref: '#/components/examples/ProductUnavailable' }
 
   /carts/{id}/checkout:
     parameters:
@@ -97,6 +116,13 @@ components:
       required: [purchase_id]
       properties:
         purchase_id: { type: string, format: uuid }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: array, items: { type: string } }
 
   examples:
     # The fixed values the facade returns. Cart.Router in apps/cart holds the
@@ -114,3 +140,8 @@ components:
       summary: The fixed purchase id
       value:
         purchase_id: "019e8a3c-7f14-7b92-8d05-6c1a9e3f2b57"
+    ProductUnavailable:
+      summary: The call to product failed
+      value:
+        code: "product_unavailable"
+        message: "The product service is unavailable or rejected the request."

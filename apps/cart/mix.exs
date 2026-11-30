@@ -7,6 +7,7 @@ defmodule Cart.MixProject do
       version: "0.1.0",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
+      elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps()
     ]
   end
@@ -18,10 +19,17 @@ defmodule Cart.MixProject do
     ]
   end
 
+  # The tests compile their support modules, and the release leaves them out.
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
+
   defp deps do
     [
       {:bandit, "~> 1.15"},
-      {:plug, "~> 1.20"}
+      {:plug, "~> 1.20"},
+      {:req, "~> 0.7.5"},
+      # The tests read the product contract's examples (ADR-0015).
+      {:yaml_elixir, "~> 2.12", only: :test}
     ]
   end
 end

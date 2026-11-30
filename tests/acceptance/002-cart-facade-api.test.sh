@@ -51,8 +51,10 @@ str_field() {
   case "$v" in \"*\") python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]))' "$v" ;; esac
 }
 
-echo "Setup: docker compose up -d --build cart, then wait up to 60 seconds for /healthz."
-if docker compose up -d --build cart >/dev/null 2>&1; then
+# Since task 005 the add calls product, so product must be up for the add to
+# return 201.
+echo "Setup: docker compose up -d --build product cart, then wait up to 60 seconds for /healthz and for an add to succeed."
+if docker compose up -d --build product cart >/dev/null 2>&1; then
   status=000
   deadline=$((SECONDS + 60))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -61,8 +63,18 @@ if docker compose up -d --build cart >/dev/null 2>&1; then
     sleep 1
   done
   [ "$status" = "200" ] || fail "setup: no 200 from /healthz within 60 seconds (last status $status)"
+  # product may still be migrating its database once its container runs.
+  status=000
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'Content-Type: application/json' \
+      --data-binary '{"sku_id":"0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b","quantity":2}' \
+      "$BASE/v1/carts/5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e/items" || true)
+    [ "$status" = "201" ] && break
+    sleep 1
+  done
+  [ "$status" = "201" ] || fail "setup: no 201 from an add within 60 seconds (last status $status)"
 else
-  fail "setup: docker compose up -d --build cart exited non-zero"
+  fail "setup: docker compose up -d --build product cart exited non-zero"
 fi
 
 SKU_A="0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
