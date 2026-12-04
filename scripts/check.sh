@@ -20,6 +20,16 @@ step docker compose config --quiet
 )
 
 (
+  cd apps/order
+  step mix deps.get
+  step mix format --check-formatted
+  step mix compile --warnings-as-errors
+  step docker compose up -d --wait order-db
+  # The tests must not depend on the shell they run in.
+  step env -u FENNEL_ORDER_DSN -u FENNEL_ORDER_PORT mix test
+)
+
+(
   cd apps/product
   printf '\n==> gofmt -l .\n'
   unformatted="$(gofmt -l .)"

@@ -84,6 +84,60 @@ services:
       retries: 10
       start_period: 10s
 
+  order:
+    build: ./apps/order
+    environment:
+      FENNEL_ORDER_DSN: postgres://order:order@order-db:5432/order
+    ports:
+      # Loopback only, as for product.
+      - "127.0.0.1:4001:4001"
+    depends_on:
+      # order migrates its database on start, and exits if it cannot reach
+      # it, so it waits until Postgres accepts connections.
+      order-db:
+        condition: service_healthy
+    healthcheck:
+      # /healthz queries the database, because order can do no work without
+      # it, so the check fails while the database is down and passes again
+      # once it is back. The runtime image has no curl, so bash opens the
+      # connection through /dev/tcp and checks the status line of GET
+      # /healthz. Debian's sh is dash, which has no /dev/tcp, so the test
+      # names bash.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/$${FENNEL_ORDER_PORT:-4001}
+          && printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          && head -n 1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  order-db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: order
+      POSTGRES_USER: order
+      POSTGRES_PASSWORD: order
+    ports:
+      # Published so mix test reaches the database from the host. Loopback
+      # only, so nothing off the host reaches it. The host port avoids 5432,
+      # which a local Postgres usually holds, and each service takes its own.
+      - "127.0.0.1:54322:5432"
+    volumes:
+      # The mount sits at the parent of the data directory, as for
+      # product-db.
+      - order-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U order -d order"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   rabbitmq:
     image: rabbitmq:4-management
     # A fixed hostname fixes the node name, rabbit@rabbitmq, so the node
@@ -121,4 +175,5 @@ services:
 
 volumes:
   product-db-data:
+  order-db-data:
   rabbitmq-data:
