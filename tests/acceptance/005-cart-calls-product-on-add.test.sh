@@ -12,6 +12,9 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 BASE="http://127.0.0.1:4000"
 COMPOSE_URL="http://product:8080/v1"
+# Since task 007 the release refuses to start without a broker URL. These
+# containers never check out, so the URL needs no broker behind it.
+AMQP_URL="amqp://cart:cart-password@rabbitmq:5672"
 NETWORK="fennel_default"
 IMAGE="fennel-cart"
 SKU_ID="0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
@@ -138,6 +141,7 @@ run_cart() {
   CONTAINERS+=("$cname")
   if ! docker run -d --rm --name "$cname" -p "127.0.0.1:$port:4000" \
     -e "FENNEL_CART_PRODUCT_URL=$url" -e "FENNEL_CART_PRODUCT_TOKEN=$token" \
+    -e "FENNEL_CART_AMQP_URL=$AMQP_URL" \
     "$@" "$IMAGE" >"$TMP/$name.run" 2>&1; then
     echo "docker run failed: $(tail -n 5 "$TMP/$name.run")" >&2
     return 1

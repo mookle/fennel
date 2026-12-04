@@ -16,7 +16,7 @@ step docker compose config --quiet
   step mix format --check-formatted
   step mix compile --warnings-as-errors
   # The tests must not depend on the shell they run in.
-  step env -u FENNEL_CART_PRODUCT_TOKEN -u FENNEL_CART_PRODUCT_URL mix test
+  step env -u FENNEL_CART_PRODUCT_TOKEN -u FENNEL_CART_PRODUCT_URL -u FENNEL_CART_AMQP_URL mix test
 )
 
 (

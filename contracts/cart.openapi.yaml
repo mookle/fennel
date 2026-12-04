@@ -12,8 +12,12 @@ info:
     answer. The examples carry the fixed values. Adding a CartItem calls the
     product service to resolve the sku_id, and ignores the answer. When that
     call fails, because product is down or rejects it, the add returns 502.
-    Creating a Cart and checkout call nothing. The API takes no auth for now,
-    because no ADR names a caller of cart.
+    Creating a Cart and checkout do not call product. Checkout publishes one
+    purchase.submitted event to the message broker, with fixed data, and
+    returns 202 only after the broker confirms it. When the broker does not
+    confirm it, checkout returns 502. Creating a Cart and adding a CartItem
+    publish nothing. The API takes no auth for now, because no ADR names a
+    caller of cart.
 servers:
   - url: http://cart:4000/v1
     description: Base URL on the Compose network, where `cart` is the service name
@@ -82,7 +86,12 @@ paths:
     post:
       tags: [carts]
       summary: Check out a Cart and submit a Purchase
-      description: The facade takes no request body and returns the same purchase_id on every call, for any cart id.
+      description: >
+        The facade takes no request body. It publishes one purchase.submitted
+        event, whose data is fixed and ignores the cart, and waits for the
+        broker to confirm it. It then returns the same purchase_id on every
+        call, for any cart id. When the broker does not confirm the event in
+        time, checkout returns 502.
       responses:
         '202':
           description: Accepted. The Purchase is submitted, and the per-shop orders follow asynchronously.
@@ -91,6 +100,21 @@ paths:
               schema: { $ref: '#/components/schemas/PurchaseSubmitted' }
               examples:
                 default: { $ref: '#/components/examples/PurchaseSubmittedExample' }
+        '502':
+          description: >
+            The broker did not confirm the purchase.submitted event in time:
+            it nacked it, or sent no confirm within 5 seconds, or less when
+            the checkout first waited for an earlier publish. It also covers
+            a checkout that waited too long to publish at all, and a cart
+            that holds no connection to the broker, cannot publish on it, or
+            is not running its broker process. A 502 does not prove that the event missed the
+            queue, because the broker can take an event whose confirm comes
+            too late. cart does not retry the publish.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                default: { $ref: '#/components/examples/BrokerUnavailable' }
 
 components:
   schemas:
@@ -125,8 +149,8 @@ components:
         details: { type: array, items: { type: string } }
 
   examples:
-    # The fixed values the facade returns. Cart.Router in apps/cart holds the
-    # same ids.
+    # The fixed values the facade returns. Cart.Router and Cart.Checkout in
+    # apps/cart hold the same ids.
     CartCreated:
       summary: The fixed cart id
       value:
@@ -145,3 +169,8 @@ components:
       value:
         code: "product_unavailable"
         message: "The product service is unavailable or rejected the request."
+    BrokerUnavailable:
+      summary: The broker did not confirm the purchase.submitted event in time
+      value:
+        code: "broker_unavailable"
+        message: "The message broker is unavailable or did not confirm the purchase."

@@ -59,6 +59,11 @@ services:
       # the other at start, so cart starts without product.
       FENNEL_CART_PRODUCT_URL: http://product:8080/v1
       FENNEL_CART_PRODUCT_TOKEN: *cart-product-token
+      # cart publishes purchase.submitted to rabbitmq as the cart user. The
+      # password is the one the comment beside rabbitmq lists. cart does not
+      # wait for rabbitmq either: it starts without it and connects in the
+      # background, and checkout returns 502 until the connection opens.
+      FENNEL_CART_AMQP_URL: amqp://cart:cart-password@rabbitmq:5672
     ports:
       # Loopback only, as for product.
       - "127.0.0.1:4000:4000"

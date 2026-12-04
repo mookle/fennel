@@ -11,7 +11,12 @@ defmodule Cart.Application do
 
   defp children do
     if Application.fetch_env!(:cart, :server) do
-      [{Bandit, plug: Cart.Router, port: Application.fetch_env!(:cart, :port)}]
+      # The broker connection starts first, but connects in the background, so
+      # the listener does not wait for the broker.
+      [
+        Cart.Broker,
+        {Bandit, plug: Cart.Router, port: Application.fetch_env!(:cart, :port)}
+      ]
     else
       []
     end

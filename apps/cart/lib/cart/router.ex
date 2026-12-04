@@ -14,15 +14,24 @@ defmodule Cart.Router do
   Adding a CartItem calls `GET /skus:batchGet` on `product` through
   `Cart.ProductClient`, with the request's `sku_id`, and ignores the answer.
   When `product` is down or rejects the call, the add fails with 502 and the
-  error code `product_unavailable`. Creating a Cart and checkout call nothing.
+  error code `product_unavailable`. Creating a Cart and checkout do not call
+  `product`.
+
+  Checkout publishes one `purchase.submitted` event to the `fennel.events`
+  exchange through `Cart.Checkout`, with fixed `data`, whatever the cart id.
+  It waits for the broker's confirm and only then returns 202. When the broker
+  nacks the message, sends no confirm within 5 seconds, or `cart` holds no
+  connection to it, checkout fails with 502 and the error code
+  `broker_unavailable`. `Cart.Broker` holds the connection, and reads the
+  broker URL from `FENNEL_CART_AMQP_URL` in the release. Creating a Cart and
+  adding a CartItem publish nothing.
   """
 
   use Plug.Router
 
-  # The fixed ids the facade returns. Both are lowercase UUIDv7 strings
-  # (ADR-0024).
+  # The fixed cart id the facade returns, a lowercase UUIDv7 string
+  # (ADR-0024). Cart.Checkout holds the fixed purchase id.
   @cart_id "019e8a3c-5d20-7a41-9c3e-2b7f1d6e4a80"
-  @purchase_id "019e8a3c-7f14-7b92-8d05-6c1a9e3f2b57"
 
   plug(:match)
   plug(Plug.Parsers, parsers: [:json], pass: ["*/*"], json_decoder: JSON)
@@ -32,7 +41,7 @@ defmodule Cart.Router do
   def cart_id, do: @cart_id
 
   @doc "The purchase id that `POST /v1/carts/{id}/checkout` returns."
-  def purchase_id, do: @purchase_id
+  def purchase_id, do: Cart.Checkout.purchase_id()
 
   get "/healthz" do
     send_json(conn, 200, %{status: "ok"})
@@ -58,7 +67,16 @@ defmodule Cart.Router do
   end
 
   post "/v1/carts/:_id/checkout" do
-    send_json(conn, 202, %{purchase_id: @purchase_id})
+    case Cart.Checkout.submit() do
+      {:ok, purchase_id} ->
+        send_json(conn, 202, %{purchase_id: purchase_id})
+
+      {:error, _reason} ->
+        send_json(conn, 502, %{
+          code: "broker_unavailable",
+          message: "The message broker is unavailable or did not confirm the purchase."
+        })
+    end
   end
 
   match _ do

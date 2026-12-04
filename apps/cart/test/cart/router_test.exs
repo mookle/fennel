@@ -116,26 +116,7 @@ defmodule Cart.RouterTest do
     end
   end
 
-  describe "POST /v1/carts/:id/checkout" do
-    test "returns 202 with a fixed lowercase UUIDv7 purchase_id" do
-      conn = post_json("/v1/carts/#{Cart.Router.cart_id()}/checkout")
-
-      assert conn.status == 202
-      assert get_resp_header(conn, "content-type") == ["application/json"]
-      assert %{"purchase_id" => purchase_id} = JSON.decode!(conn.resp_body)
-      assert purchase_id =~ @uuidv7
-      assert purchase_id == Cart.Router.purchase_id()
-    end
-
-    test "returns the same purchase_id on every call, distinct from the cart id" do
-      path = "/v1/carts/#{Cart.Router.cart_id()}/checkout"
-      first = JSON.decode!(post_json(path).resp_body)
-      second = JSON.decode!(post_json(path).resp_body)
-
-      assert first == second
-      assert first["purchase_id"] != Cart.Router.cart_id()
-    end
-  end
+  # Cart.CheckoutTest covers checkout, which publishes through Cart.Broker.
 
   describe "POST /v1/carts/:id/items calls product" do
     @token Application.compile_env!(:cart, :product_token)
@@ -255,16 +236,13 @@ defmodule Cart.RouterTest do
   end
 
   describe "routes other than add" do
-    test "POST /v1/carts and checkout send no request to product" do
+    test "POST /v1/carts sends no request to product" do
       stub_product_reporting(&Req.Test.json(&1, @sku_batch))
 
       create = post_json("/v1/carts")
-      checkout = post_json("/v1/carts/#{Cart.Router.cart_id()}/checkout")
 
       assert create.status == 201
       assert JSON.decode!(create.resp_body) == %{"id" => Cart.Router.cart_id()}
-      assert checkout.status == 202
-      assert JSON.decode!(checkout.resp_body) == %{"purchase_id" => Cart.Router.purchase_id()}
       refute_received {:product_request, _}
     end
   end

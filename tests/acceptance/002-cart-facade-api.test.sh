@@ -3,7 +3,10 @@
 # POST /v1/carts/{id}/items and POST /v1/carts/{id}/checkout with fixed
 # responses, and contracts/cart.openapi.yaml lints clean. It starts cart with
 # `docker compose up` and never runs `docker compose down` or removes volumes,
-# because the developer's own stack may be running.
+# because the developer's own stack may be running. Since task 007 checkout
+# publishes purchase.submitted, so the test fails at setup when
+# order.purchase.submitted is not empty, and it takes back every message its
+# checkouts publish.
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
@@ -15,6 +18,19 @@ fail() { echo "  FAIL: $1"; failed=1; }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+QUEUE="order.purchase.submitted"
+# The dev password sits in a comment beside the rabbitmq service in
+# compose.yaml.
+API="http://127.0.0.1:15672/api"
+DEV_AUTH="dev:dev-password"
+
+# queue_messages prints the number of messages in $QUEUE, as the broker itself
+# counts them, or nothing when the queue is absent.
+queue_messages() {
+  docker compose exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages 2>/dev/null \
+    | tr -d '\r' | awk -v q="$QUEUE" '$1 == q { print $2 }'
+}
 
 # req NAME METHOD PATH [JSON_BODY]
 # Sends a request with no Authorization header and records the status in
@@ -52,9 +68,23 @@ str_field() {
 }
 
 # Since task 005 the add calls product, so product must be up for the add to
-# return 201.
-echo "Setup: docker compose up -d --build product cart, then wait up to 60 seconds for /healthz and for an add to succeed."
-if docker compose up -d --build product cart >/dev/null 2>&1; then
+# return 201. Since task 007 checkout publishes to rabbitmq, so rabbitmq must
+# be up for checkout to return 202.
+echo "Setup: docker compose up -d --build rabbitmq product cart, then wait up to 60 seconds for /healthz, for an add and for a checkout to succeed."
+queue_ok=0
+if docker compose up -d --build --wait rabbitmq >/dev/null 2>&1; then
+  # The count of a quorum queue trails the queue by a few seconds.
+  deadline=$((SECONDS + 20))
+  until [ "$(queue_messages)" = "0" ] || [ "$SECONDS" -ge "$deadline" ]; do sleep 1; done
+  if [ "$(queue_messages)" = "0" ]; then
+    queue_ok=1
+  else
+    fail "setup: $QUEUE holds '$(queue_messages)' messages, want 0; the test does not purge it"
+  fi
+else
+  fail "setup: docker compose up -d --wait rabbitmq exited non-zero"
+fi
+if [ "$queue_ok" = 1 ] && docker compose up -d --build product cart >/dev/null 2>&1; then
   status=000
   deadline=$((SECONDS + 60))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -73,7 +103,17 @@ if docker compose up -d --build product cart >/dev/null 2>&1; then
     sleep 1
   done
   [ "$status" = "201" ] || fail "setup: no 201 from an add within 60 seconds (last status $status)"
-else
+  # cart connects to rabbitmq in the background, and checkout returns 502
+  # until it has. A 502 publishes nothing.
+  status=000
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
+      "$BASE/v1/carts/5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e/checkout" || true)
+    [ "$status" = "202" ] && break
+    sleep 1
+  done
+  [ "$status" = "202" ] || fail "setup: no 202 from a checkout within 60 seconds (last status $status)"
+elif [ "$queue_ok" = 1 ]; then
   fail "setup: docker compose up -d --build product cart exited non-zero"
 fi
 
@@ -226,6 +266,24 @@ elif out=$(docker run --rm -v "$PWD/contracts:/spec:ro" redocly/cli lint --exten
 else
   fail "redocly lint exited non-zero:"
   printf '%s\n' "$out" | tail -n 20 | sed 's/^/    /'
+fi
+
+# The queue was empty at setup, so every message in it is from this test's
+# checkouts. Take them all back, and check that the queue ends empty.
+if [ "$queue_ok" = 1 ]; then
+  while :; do
+    status=$(curl -s -o "$TMP/taken.json" -w '%{http_code}' --max-time 10 -u "$DEV_AUTH" -X POST \
+      -H 'Content-Type: application/json' --data-binary '{"count":100,"ackmode":"ack_requeue_false","encoding":"auto"}' \
+      "$API/queues/%2F/$QUEUE/get" || true)
+    if [ "$status" != "200" ]; then
+      fail "teardown: taking from $QUEUE gave status $status"
+      break
+    fi
+    python3 -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])) == [] else 1)' "$TMP/taken.json" && break
+  done
+  deadline=$((SECONDS + 20))
+  until [ "$(queue_messages)" = "0" ] || [ "$SECONDS" -ge "$deadline" ]; do sleep 1; done
+  [ "$(queue_messages)" = "0" ] || fail "teardown: $QUEUE holds '$(queue_messages)' messages, want 0"
 fi
 
 exit "$failed"

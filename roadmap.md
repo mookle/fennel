@@ -78,6 +78,7 @@ Replace one facade at a time, and keep CI green throughout. When a build-out mak
 30. Serve `GET /v1/products/{id}` with its SKUs, so the demo reaches an SKU through the catalogue and not through seeded ids.
 31. Add the attributes and the options to the SKU schema.
 32. Give `cart` its Postgres database. Persist the Purchase at checkout, and flush Cart snapshots on idle timeout and on drain.
-33. Replace the zero shipping cost with `POST /v1/shipping/quote`.
-34. Serve an order read, so the demo script needs no `psql`.
-35. Decide what maintains `products.base_price` once SKUs exist (ADR-0027).
+33. Publish `purchase.submitted` through an outbox. In the transaction that persists the Purchase, insert its `purchase_id` into an `unpublished_purchases` table, and return 202 when the transaction commits, not on the publisher confirm. Publish inline, and delete the row on the broker's ack. A sweeper rebuilds the event from the Purchase for each row older than the checkout wait, and publishes it again. `order` dedupes the repeats on `purchase_id`. This replaces the confirm gate from item 22, so a checkout no longer answers 502 for a message the broker took, and a failed publish no longer strands a Purchase whose cart is gone. It needs an ADR. See L-015 in task 007.
+34. Replace the zero shipping cost with `POST /v1/shipping/quote`.
+35. Serve an order read, so the demo script needs no `psql`.
+36. Decide what maintains `products.base_price` once SKUs exist (ADR-0027).

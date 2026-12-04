@@ -28,6 +28,10 @@ defmodule Cart.MixProject do
       {:bandit, "~> 1.15"},
       {:plug, "~> 1.20"},
       {:req, "~> 0.7.5"},
+      # The publisher to RabbitMQ (ADR-0006).
+      {:amqp, "~> 4.3"},
+      # The tests validate the event data against contracts/events.md.
+      {:jsv, "~> 0.28.2", only: :test},
       # The tests read the product contract's examples (ADR-0015).
       {:yaml_elixir, "~> 2.12", only: :test}
     ]
