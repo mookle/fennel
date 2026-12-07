@@ -179,8 +179,14 @@ services:
       # The host port follows FENNEL_RABBITMQ_HOST_PORT, as the top of the file says.
       - "127.0.0.1:${FENNEL_RABBITMQ_HOST_PORT-15672}:15672"
     volumes:
-      # The broker loads the exchange, the queues, their bindings and the
-      # users from the definitions file at start (rabbitmq/rabbitmq.conf).
+      # The broker loads the exchanges, the queues, their bindings, the
+      # policies and the users from the definitions file at every start
+      # (rabbitmq/rabbitmq.conf). The policies dead-letter each service
+      # queue's rejected messages through the exchange fennel.dead-letter to
+      # its own dead-letter queue, <queue>.dead-letter. Nothing consumes the
+      # dead-letter queues; an operator inspects them in the management UI.
+      # Compose does not recreate the container when this file changes, so
+      # run `docker compose up -d --force-recreate rabbitmq` to load it.
       - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-fennel.conf:ro
       - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
       - rabbitmq-data:/var/lib/rabbitmq

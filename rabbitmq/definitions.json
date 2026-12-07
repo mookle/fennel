@@ -43,6 +43,15 @@
       "auto_delete": false,
       "internal": false,
       "arguments": {}
+    },
+    {
+      "name": "fennel.dead-letter",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
     }
   ],
   "queues": [
@@ -55,6 +64,20 @@
     },
     {
       "name": "product.order.accepted",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    },
+    {
+      "name": "order.purchase.submitted.dead-letter",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    },
+    {
+      "name": "product.order.accepted.dead-letter",
       "vhost": "/",
       "durable": true,
       "auto_delete": false,
@@ -77,6 +100,52 @@
       "destination_type": "queue",
       "routing_key": "order.accepted",
       "arguments": {}
+    },
+    {
+      "source": "fennel.dead-letter",
+      "vhost": "/",
+      "destination": "order.purchase.submitted.dead-letter",
+      "destination_type": "queue",
+      "routing_key": "order.purchase.submitted",
+      "arguments": {}
+    },
+    {
+      "source": "fennel.dead-letter",
+      "vhost": "/",
+      "destination": "product.order.accepted.dead-letter",
+      "destination_type": "queue",
+      "routing_key": "product.order.accepted",
+      "arguments": {}
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "dead-letter.order.purchase.submitted",
+      "pattern": "^order\\.purchase\\.submitted$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "dead-letter-exchange": "fennel.dead-letter",
+        "dead-letter-routing-key": "order.purchase.submitted",
+        "dead-letter-strategy": "at-least-once",
+        "overflow": "reject-publish",
+        "delivery-limit": 20
+      }
+    },
+    {
+      "vhost": "/",
+      "name": "dead-letter.product.order.accepted",
+      "pattern": "^product\\.order\\.accepted$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "dead-letter-exchange": "fennel.dead-letter",
+        "dead-letter-routing-key": "product.order.accepted",
+        "dead-letter-strategy": "at-least-once",
+        "overflow": "reject-publish",
+        "delivery-limit": 20
+      }
     }
   ]
 }

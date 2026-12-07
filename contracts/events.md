@@ -15,6 +15,7 @@ Every event goes to one durable `topic` exchange, `fennel.events`, with the even
 
 - **At-least-once.** A producer must not lose an event on crash. Use publisher confirms and durable queues (RabbitMQ quorum queues). The checkout procedure gates its success response on the confirm for the `purchase.submitted` publish.
 - **Idempotent consumers.** `order` dedupes `purchase.submitted` on `purchase_id`. `product` dedupes `order.accepted` on `order_id`. Both persist the processed identifiers and ignore the repeats. The shop split and the stock decrement must both be safe to receive twice.
+- **Dead-lettering.** Each service queue has its own dead-letter queue, named `<queue>.dead-letter`, and fed through the direct exchange `fennel.dead-letter` with the service queue's name as the routing key. A consumer rejects a message it cannot handle, such as a malformed one, without requeue, so the broker dead-letters it rather than dropping it. A message delivered more than 20 times is dead-lettered as well. Dead-lettering is at-least-once, so a message is not lost on its way to the dead-letter queue. Nothing consumes the dead-letter queues; an operator inspects them in the management UI.
 - **Ordering** is not required. Each event is self-contained. `order.accepted` for an order can only follow the `purchase.submitted` that created that order.
 
 ## Shared envelope
