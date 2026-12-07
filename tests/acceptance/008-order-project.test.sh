@@ -9,6 +9,10 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
+# Since task 010 the release also requires FENNEL_ORDER_AMQP_URL. The
+# containers this test runs get a URL at which nothing listens, so they start
+# and serve, and consume nothing from the broker.
+AMQP_URL="amqp://order:order-password@127.0.0.1:1"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
@@ -231,7 +235,8 @@ port=$(free_port)
 OWN_BASE="http://127.0.0.1:$port"
 own_order=0
 if [ "$own_db" = 1 ] && docker run -d --name "$ORDER" --network "$NETWORK" -p "127.0.0.1:$port:4001" \
-  -e "FENNEL_ORDER_DSN=postgres://order:order@$DB:5432/order" "$IMAGE" >"$TMP/order.run" 2>&1; then
+  -e "FENNEL_ORDER_DSN=postgres://order:order@$DB:5432/order" -e "FENNEL_ORDER_AMQP_URL=$AMQP_URL" \
+  "$IMAGE" >"$TMP/order.run" 2>&1; then
   if wait_status "$OWN_BASE" own_up 200; then
     own_order=1
   else
@@ -300,7 +305,8 @@ fi
 # in $TMP/NAME.out.
 run_release() {
   local name=$1; shift
-  timeout 90 docker run --rm --name "$PROJECT-acc-008-$name-$$" "$@" "$IMAGE" >"$TMP/$name.out" 2>&1
+  timeout 90 docker run --rm --name "$PROJECT-acc-008-$name-$$" -e "FENNEL_ORDER_AMQP_URL=$AMQP_URL" "$@" \
+    "$IMAGE" >"$TMP/$name.out" 2>&1
   echo $? >"$TMP/$name.exit"
 }
 

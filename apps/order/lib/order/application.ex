@@ -7,6 +7,8 @@ defmodule Order.Application do
 
   @impl true
   def start(_type, _args) do
+    install_log_filter()
+
     # The migrations finish before the supervisor starts the HTTP server, so
     # no request reaches a database that lacks a table.
     with :ok <- migrate() do
@@ -30,12 +32,32 @@ defmodule Order.Application do
     end
   end
 
+  # The broadway_rabbitmq producer logs every failed connection attempt;
+  # Order.Consumer.Client logs once per run of failures in its place.
+  defp install_log_filter do
+    case :logger.add_primary_filter(
+           :order_consumer_connect_attempts,
+           {&Order.Consumer.Client.log_filter/2, nil}
+         ) do
+      :ok -> :ok
+      {:error, {:already_exist, _}} -> :ok
+    end
+  end
+
   defp children do
     # Order.Health runs each probe of the database under the task supervisor.
     base = [Order.Repo, {Task.Supervisor, name: Order.Health.TaskSupervisor}]
 
     if Application.fetch_env!(:order, :server) do
-      base ++ [{Bandit, plug: Order.Router, port: Application.fetch_env!(:order, :port)}]
+      # The publisher starts before the consumer, which publishes through it.
+      # Both connect in the background, so the listener does not wait for
+      # the broker.
+      base ++
+        [
+          Order.Publisher,
+          Order.Consumer,
+          {Bandit, plug: Order.Router, port: Application.fetch_env!(:order, :port)}
+        ]
     else
       base
     end

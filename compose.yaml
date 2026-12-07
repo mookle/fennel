@@ -105,6 +105,12 @@ services:
     build: ./apps/order
     environment:
       FENNEL_ORDER_DSN: postgres://order:order@order-db:5432/order
+      # order consumes purchase.submitted from rabbitmq, and publishes
+      # order.accepted to it, as the order user. The password is the one the
+      # comment beside rabbitmq lists. order does not wait for rabbitmq: it
+      # starts without it and connects in the background, and /healthz does
+      # not depend on it.
+      FENNEL_ORDER_AMQP_URL: amqp://order:order-password@rabbitmq:5672
     ports:
       # Loopback only, as for product.
       # The host port follows FENNEL_ORDER_HOST_PORT, as the top of the file says.
