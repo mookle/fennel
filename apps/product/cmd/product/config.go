@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	amqp "github.com/rabbitmq/amqp091-go"
+
 	"github.com/mookle/fennel/apps/product/internal/httpapi"
 )
 
@@ -24,6 +26,10 @@ const (
 	// holds the token cart sends. A new caller is a new variable and no
 	// code change (ADR-0033).
 	callerTokenPrefix = "FENNEL_PRODUCT_TOKEN_"
+
+	// amqpURLEnv is the URL of the broker, with the credentials of the
+	// product user. The service consumes order.accepted there.
+	amqpURLEnv = "FENNEL_PRODUCT_AMQP_URL"
 )
 
 // config is everything the service reads from its environment. main reads
@@ -32,6 +38,7 @@ type config struct {
 	DSN     string
 	Addr    string
 	Callers []httpapi.Caller
+	AMQPURL string
 }
 
 // loadConfig reads the configuration from environ, which takes the form of
@@ -47,6 +54,8 @@ func loadConfig(environ []string) (config, error) {
 			cfg.DSN = value
 		case key == addrEnv && value != "":
 			cfg.Addr = value
+		case key == amqpURLEnv:
+			cfg.AMQPURL = strings.TrimSpace(value)
 		case strings.HasPrefix(key, callerTokenPrefix):
 			c, err := parseCaller(key, value, cfg.Callers)
 			if err != nil {
@@ -62,6 +71,13 @@ func loadConfig(environ []string) (config, error) {
 	}
 	if len(cfg.Callers) == 0 && len(errs) == 0 {
 		errs = append(errs, fmt.Errorf("no %s* variable is set, so no caller can authenticate", callerTokenPrefix))
+	}
+	// The errors name the variable and never its value, which holds the
+	// password.
+	if cfg.AMQPURL == "" {
+		errs = append(errs, fmt.Errorf("%s is unset, empty or only whitespace", amqpURLEnv))
+	} else if _, err := amqp.ParseURI(cfg.AMQPURL); err != nil {
+		errs = append(errs, fmt.Errorf("%s is not an AMQP URL", amqpURLEnv))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return config{}, fmt.Errorf("config: %w", err)

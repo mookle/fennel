@@ -11,6 +11,7 @@ The service reads its configuration from the environment, once, at start. A chan
 - `FENNEL_PRODUCT_DSN` points at the database. It is required.
 - `FENNEL_PRODUCT_ADDR` is the listen address. It defaults to `:8080`.
 - `FENNEL_PRODUCT_TOKEN_<CALLER>` holds the bearer token of one caller, and the rest of the name names the caller in lowercase. Each caller holds a token of its own (ADR-0033), and the service needs at least one. The start log lists the callers it accepts, and never the tokens.
+- `FENNEL_PRODUCT_AMQP_URL` is the RabbitMQ URL, with the credentials of the `product` user, for example `amqp://product:product-password@rabbitmq:5672`. It is required, and the service refuses to start when it is unset, empty, only whitespace or not an AMQP URL. No log line holds its password.
 
 `compose.yaml` sets a `dev` caller for calls by hand:
 
@@ -19,6 +20,12 @@ curl -s -H 'Authorization: Bearer dev-token' 'localhost:8080/v1/products?page_si
 ```
 
 If the tree publishes `product` on another port, as a worktree does, replace `localhost:8080` with the address that `docker compose port product 8080` prints. A request without an accepted token gets a 401.
+
+## Consuming `order.accepted`
+
+The service consumes `order.accepted` events from the queue `product.order.accepted` (`contracts/events.md`). For now it only logs each one, at info level with its `event_id`, `event_type`, `order_id` and `purchase_id`, and then acks it. It does not yet decrement stock or dedupe. A message is valid if its body is a JSON envelope with `type` `order.accepted`, a string `data.order_id` and a string `data.purchase_id`, and the service checks nothing else. It logs any other message at warning level and rejects it without requeue, so the broker moves it to `product.order.accepted.dead-letter`.
+
+The service starts and serves without the broker. It connects in the background, and Compose does not make it wait for `rabbitmq` or start it, so from the repository root start the broker with `docker compose up -d rabbitmq`. While the broker is down the service tries again every two seconds. It logs each lost connection, and the first failed attempt in a run of failures, at warning level. On SIGTERM it stops taking messages and finishes the one in hand while it drains the requests in flight.
 
 ## Database
 
@@ -35,7 +42,7 @@ The migrations hold schema only. No migration inserts rows, so a migrated databa
 
 ## Testing
 
-`go test ./...` passes without a database. The tests that need Postgres read `FENNEL_PRODUCT_DSN`, and they skip when it is unset.
+`go test ./...` passes without a database or a broker. The tests that need Postgres read `FENNEL_PRODUCT_DSN`, and they skip when it is unset.
 
 To run the database tests:
 

@@ -14,6 +14,7 @@ func TestLoadConfig(t *testing.T) {
 		"FENNEL_PRODUCT_DSN=postgres://product@db/product",
 		"FENNEL_PRODUCT_TOKEN_CART=cart-token",
 		"FENNEL_PRODUCT_TOKEN_DEV=dev=token",
+		"FENNEL_PRODUCT_AMQP_URL= amqp://product:secret@rabbitmq:5672 ",
 	})
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
@@ -24,6 +25,9 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if cfg.Addr != ":8080" {
 		t.Errorf("Addr = %q, want the default :8080", cfg.Addr)
+	}
+	if cfg.AMQPURL != "amqp://product:secret@rabbitmq:5672" {
+		t.Errorf("AMQPURL = %q, want the value without its surrounding whitespace", cfg.AMQPURL)
 	}
 
 	// A token can hold an equals sign, because only the first one splits
@@ -42,6 +46,7 @@ func TestLoadConfigReadsTheAddress(t *testing.T) {
 		"FENNEL_PRODUCT_DSN=postgres://product@db/product",
 		"FENNEL_PRODUCT_ADDR=127.0.0.1:9000",
 		"FENNEL_PRODUCT_TOKEN_CART=cart-token",
+		amqpURL,
 	})
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
@@ -51,8 +56,13 @@ func TestLoadConfigReadsTheAddress(t *testing.T) {
 	}
 }
 
+// amqpURL is a valid broker URL variable, for the tests that are not about
+// it.
+const amqpURL = "FENNEL_PRODUCT_AMQP_URL=amqp://product:secret@rabbitmq:5672"
+
 func TestLoadConfigRejects(t *testing.T) {
 	const dsn = "FENNEL_PRODUCT_DSN=postgres://product@db/product"
+	const token = "FENNEL_PRODUCT_TOKEN_CART=cart-token"
 
 	cases := []struct {
 		name    string
@@ -61,27 +71,27 @@ func TestLoadConfigRejects(t *testing.T) {
 	}{
 		{
 			name:    "an unset DSN",
-			environ: []string{"FENNEL_PRODUCT_TOKEN_CART=cart-token"},
+			environ: []string{token, amqpURL},
 			want:    []string{"FENNEL_PRODUCT_DSN is unset"},
 		},
 		{
 			name:    "no caller at all",
-			environ: []string{dsn},
+			environ: []string{dsn, amqpURL},
 			want:    []string{"no FENNEL_PRODUCT_TOKEN_* variable is set"},
 		},
 		{
 			name:    "an empty token",
-			environ: []string{dsn, "FENNEL_PRODUCT_TOKEN_CART="},
+			environ: []string{dsn, amqpURL, "FENNEL_PRODUCT_TOKEN_CART="},
 			want:    []string{"FENNEL_PRODUCT_TOKEN_CART is empty"},
 		},
 		{
 			name:    "a variable that names no caller",
-			environ: []string{dsn, "FENNEL_PRODUCT_TOKEN_=a-token"},
+			environ: []string{dsn, amqpURL, "FENNEL_PRODUCT_TOKEN_=a-token"},
 			want:    []string{"FENNEL_PRODUCT_TOKEN_ names no caller"},
 		},
 		{
 			name: "two callers that share a token",
-			environ: []string{dsn,
+			environ: []string{dsn, amqpURL,
 				"FENNEL_PRODUCT_TOKEN_CART=same", "FENNEL_PRODUCT_TOKEN_DEV=same"},
 			want: []string{`FENNEL_PRODUCT_TOKEN_DEV holds the token of caller "cart"`},
 		},
@@ -90,7 +100,28 @@ func TestLoadConfigRejects(t *testing.T) {
 			// one restart to fix rather than one per variable.
 			name:    "every problem at once",
 			environ: []string{"FENNEL_PRODUCT_TOKEN_CART="},
-			want:    []string{"FENNEL_PRODUCT_TOKEN_CART is empty", "FENNEL_PRODUCT_DSN is unset"},
+			want: []string{"FENNEL_PRODUCT_TOKEN_CART is empty", "FENNEL_PRODUCT_DSN is unset",
+				"FENNEL_PRODUCT_AMQP_URL is unset"},
+		},
+		{
+			name:    "an unset broker URL",
+			environ: []string{dsn, token},
+			want:    []string{"FENNEL_PRODUCT_AMQP_URL is unset, empty or only whitespace"},
+		},
+		{
+			name:    "an empty broker URL",
+			environ: []string{dsn, token, "FENNEL_PRODUCT_AMQP_URL="},
+			want:    []string{"FENNEL_PRODUCT_AMQP_URL is unset, empty or only whitespace"},
+		},
+		{
+			name:    "a broker URL of only whitespace",
+			environ: []string{dsn, token, "FENNEL_PRODUCT_AMQP_URL= \t "},
+			want:    []string{"FENNEL_PRODUCT_AMQP_URL is unset, empty or only whitespace"},
+		},
+		{
+			name:    "a broker URL that is not an AMQP URL",
+			environ: []string{dsn, token, "FENNEL_PRODUCT_AMQP_URL=http://product:secret@rabbitmq:5672"},
+			want:    []string{"FENNEL_PRODUCT_AMQP_URL is not an AMQP URL"},
 		},
 	}
 
@@ -104,6 +135,10 @@ func TestLoadConfigRejects(t *testing.T) {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("error %q does not mention %q", err, w)
 				}
+			}
+			// The broker URL holds the password, so no error repeats it.
+			if strings.Contains(err.Error(), "secret") {
+				t.Errorf("error %q holds the broker password", err)
 			}
 		})
 	}

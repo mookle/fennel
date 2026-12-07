@@ -34,6 +34,11 @@ services:
       # by hand.
       FENNEL_PRODUCT_TOKEN_CART: *cart-product-token
       FENNEL_PRODUCT_TOKEN_DEV: dev-token
+      # product consumes order.accepted from rabbitmq as the product user. The
+      # password is the one the comment beside rabbitmq lists. product does
+      # not wait for rabbitmq: it starts and serves without it, and connects
+      # in the background.
+      FENNEL_PRODUCT_AMQP_URL: amqp://product:product-password@rabbitmq:5672
     ports:
       # Loopback only, as for the database.
       # The host port follows FENNEL_PRODUCT_HOST_PORT, as the top of the file says.

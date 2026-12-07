@@ -1,8 +1,11 @@
-// Command product serves the product catalogue over REST.
+// Command product serves the product catalogue over REST, and consumes the
+// order.accepted events from RabbitMQ.
 //
 // It reads its configuration from the environment, migrates its own
-// database, and serves until SIGINT or SIGTERM, when it drains the requests
-// in flight before it exits.
+// database, and serves until SIGINT or SIGTERM. It connects to the broker in
+// the background, so it serves while the broker is down. On a signal it stops
+// taking messages, finishes the one in hand, and drains the requests in
+// flight before it exits.
 package main
 
 import (
@@ -21,6 +24,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/mookle/fennel/apps/product/internal/catalogue"
+	"github.com/mookle/fennel/apps/product/internal/consumer"
 	"github.com/mookle/fennel/apps/product/internal/httpapi"
 	"github.com/mookle/fennel/apps/product/migrations"
 )
@@ -30,8 +34,9 @@ const (
 	// database that never answers fails the start rather than hanging it.
 	startupTimeout = 30 * time.Second
 
-	// shutdownTimeout bounds the drain. Compose sends SIGKILL ten seconds
-	// after SIGTERM by default, so the drain finishes inside that.
+	// shutdownTimeout bounds the drain and the stop of the consumer, which
+	// run side by side. Compose sends SIGKILL ten seconds after SIGTERM by
+	// default, so both finish inside that.
 	shutdownTimeout = 8 * time.Second
 )
 
@@ -80,6 +85,16 @@ func run() error {
 		names[i] = c.Name
 	}
 
+	// The consumer stops when ctx is done, at the signal, or when the server
+	// fails, so it never outlives run.
+	consumeCtx, stopConsuming := context.WithCancel(ctx)
+	defer stopConsuming()
+	consumed := make(chan struct{})
+	go func() {
+		defer close(consumed)
+		consumer.New(cfg.AMQPURL, slog.Default()).Run(consumeCtx)
+	}()
+
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("product: listening", "addr", cfg.Addr, "callers", names)
@@ -98,11 +113,18 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	// ctx is done, so the consumer is already stopping while the server
+	// drains.
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shut down: %w", err)
 	}
 	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)
+	}
+	select {
+	case <-consumed:
+	case <-shutdownCtx.Done():
+		return errors.New("shut down: the consumer did not stop in time")
 	}
 	return nil
 }

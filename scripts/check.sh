@@ -29,7 +29,7 @@ step docker compose config --quiet
   # it in a worktree, so the tests ask Compose where the database is.
   order_db="$(docker compose port order-db 5432)"
   # The tests must not depend on the shell they run in.
-  step env -u FENNEL_ORDER_DSN -u FENNEL_ORDER_PORT \
+  step env -u FENNEL_ORDER_DSN -u FENNEL_ORDER_PORT -u FENNEL_ORDER_AMQP_URL \
     FENNEL_ORDER_TEST_DSN="postgres://order:order@${order_db}/order" mix test
 )
 
