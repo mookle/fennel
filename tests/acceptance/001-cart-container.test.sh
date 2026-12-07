@@ -6,10 +6,25 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-URL="http://127.0.0.1:4000/healthz"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
+
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+# port_var_unset VAR succeeds when VAR is unset where Compose reads it, in the
+# shell and in .env, so its service publishes on its default host port.
+port_var_unset() { ! docker compose config --environment 2>/dev/null | grep -q "^$1="; }
 
 # Outcome 1
 echo "Outcome 1: docker compose build cart exits 0 from the repository root."
@@ -38,8 +53,10 @@ else
 fi
 
 # Outcome 2
-echo "Outcome 2: after docker compose up -d --build cart, GET $URL returns 200 within 60 seconds."
+echo "Outcome 2: after docker compose up -d --build cart, GET /healthz on cart returns 200 within 60 seconds."
+URL=""
 if docker compose up -d --build cart >/dev/null 2>&1; then
+  URL="$(service_url cart 4000)/healthz"
   status=000
   deadline=$((SECONDS + 60))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -86,12 +103,22 @@ else
 fi
 
 # Outcome 5
-echo "Outcome 5: docker compose port cart 4000 prints 127.0.0.1:4000."
+echo "Outcome 5: docker compose port cart 4000 prints host 127.0.0.1 and host port 4000, the default."
+# Since task 013 the host port follows FENNEL_CART_HOST_PORT, so the check
+# proves the host IP and the container port always, and the host port 4000
+# only when the variable is unset and the port is the default.
 port=$(docker compose port cart 4000 2>/dev/null | tr -d '\r')
-if [ "$port" = "127.0.0.1:4000" ]; then
-  pass "port prints $port"
+if [[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+  pass "port prints $port, on 127.0.0.1"
 else
-  fail "port prints '$port', want 127.0.0.1:4000"
+  fail "port prints '$port', want 127.0.0.1:<port>"
+fi
+if port_var_unset FENNEL_CART_HOST_PORT; then
+  if [ "${port##*:}" = "4000" ]; then
+    pass "FENNEL_CART_HOST_PORT is unset, and the host port is 4000"
+  else
+    fail "FENNEL_CART_HOST_PORT is unset, and the host port is '${port##*:}', want 4000"
+  fi
 fi
 
 # Outcome 6

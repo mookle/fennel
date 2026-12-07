@@ -9,15 +9,34 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-BASE="http://127.0.0.1:8080"
 WANT_URL="http://product:8080/v1"
-IMAGE="fennel-cart"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
 
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+# image SERVICE prints the name of the image Compose builds for SERVICE.
+image() { echo "$PROJECT-$1"; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+IMAGE=$(image cart)
+
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+CONTAINERS=()
+cleanup() {
+  for c in "${CONTAINERS[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 # The resolved config.
 if ! docker compose config --format json >"$TMP/config.json" 2>"$TMP/config.err"; then
@@ -108,10 +127,12 @@ fi
 # run_image NAME VAR_NAME ENV_ARGS... runs the cart image with only the given
 # -e arguments, under a 30-second timeout, and checks that it exits non-zero
 # within the time and that its output names VAR_NAME. The container gets a
-# unique name and is removed afterwards, in case the timeout left it running.
+# unique name that includes the project name, and is removed afterwards, in
+# case the timeout left it running.
 run_image() {
   local name=$1 want=$2; shift 2
-  local cname="fennel-acc-004-$name-$$" rc
+  local cname="$PROJECT-acc-004-$name-$$" rc
+  CONTAINERS+=("$cname")
   timeout 30 docker run --rm --name "$cname" "$@" "$IMAGE" >"$TMP/$name.out" 2>&1
   rc=$?
   docker rm -f "$cname" >/dev/null 2>&1 || true
@@ -169,6 +190,7 @@ echo "Outcome 5: GET /v1/products on product with Authorization: Bearer <the tok
 if [ -z "$TOKEN" ]; then
   fail "no token from line 1 to send"
 elif docker compose up -d --build product >/dev/null 2>&1; then
+  BASE=$(service_url product 8080)
   status=000
   deadline=$((SECONDS + 90))
   while [ "$SECONDS" -lt "$deadline" ]; do

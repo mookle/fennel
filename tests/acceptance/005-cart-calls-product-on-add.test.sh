@@ -5,24 +5,38 @@
 # the call fails. It starts what it needs with `docker compose up` and never
 # runs `docker compose down` or removes volumes, because the developer's own
 # stack may be running. Lines 12 to 14 run the built image with `docker run`
-# on loopback ports other than 4000, so they never stop, restart or
-# reconfigure a Compose service.
+# on free loopback ports, so they never stop, restart or reconfigure a Compose
+# service.
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-BASE="http://127.0.0.1:4000"
 COMPOSE_URL="http://product:8080/v1"
 # Since task 007 the release refuses to start without a broker URL. These
 # containers never check out, so the URL needs no broker behind it.
 AMQP_URL="amqp://cart:cart-password@rabbitmq:5672"
-NETWORK="fennel_default"
-IMAGE="fennel-cart"
 SKU_ID="0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
 CART_ID="019e8a3c-5d20-7a41-9c3e-2b7f1d6e4a80"
 ITEM_BODY="{\"sku_id\":\"$SKU_ID\",\"quantity\":2}"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
+
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+NETWORK="${PROJECT}_default"
+# image SERVICE prints the name of the image Compose builds for SERVICE.
+image() { echo "$PROJECT-$1"; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+IMAGE=$(image cart)
 
 TMP=$(mktemp -d)
 CONTAINERS=()
@@ -137,7 +151,7 @@ wait_healthz() {
 run_cart() {
   local name=$1 url=$2 token=$3; shift 3
   local port; port=$(free_port)
-  local cname="fennel-acc-005-$name-$$"
+  local cname="$PROJECT-acc-005-$name-$$"
   CONTAINERS+=("$cname")
   if ! docker run -d --rm --name "$cname" -p "127.0.0.1:$port:4000" \
     -e "FENNEL_CART_PRODUCT_URL=$url" -e "FENNEL_CART_PRODUCT_TOKEN=$token" \
@@ -161,8 +175,10 @@ fi
 
 echo "Setup: docker compose up -d --wait product cart."
 stack_up=0
+BASE=""
 if docker compose up -d --wait product cart >"$TMP/up.out" 2>&1; then
   stack_up=1
+  BASE=$(service_url cart 4000)
 else
   fail "setup: docker compose up -d --wait product cart exited non-zero:"
   tail -n 20 "$TMP/up.out" | sed 's/^/    /'
@@ -230,12 +246,12 @@ if [ -z "$HEALTH" ]; then
 elif run_cart no_product "$COMPOSE_URL" "${TOKEN:-acceptance-token}"; then
   pass "no_product: the container started and /healthz returned 200"
   mapfile -t health_cmd <<<"$HEALTH"
-  if docker exec "fennel-acc-005-no_product-$$" "${health_cmd[@]}" >"$TMP/health.out" 2>&1; then
+  if docker exec "$PROJECT-acc-005-no_product-$$" "${health_cmd[@]}" >"$TMP/health.out" 2>&1; then
     pass "no_product: the Compose healthcheck exits 0"
   else
     fail "no_product: the Compose healthcheck exits non-zero: $(tail -n 5 "$TMP/health.out")"
   fi
-  if docker exec "fennel-acc-005-no_product-$$" bash -c 'exec 3<>/dev/tcp/product/8080' >/dev/null 2>&1; then
+  if docker exec "$PROJECT-acc-005-no_product-$$" bash -c 'exec 3<>/dev/tcp/product/8080' >/dev/null 2>&1; then
     fail "no_product: the container reaches product at product:8080, so the check proves nothing"
   else
     pass "no_product: the container cannot reach product at product:8080"

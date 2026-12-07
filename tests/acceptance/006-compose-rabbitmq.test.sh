@@ -8,7 +8,6 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-API="http://127.0.0.1:15672/api"
 # The passwords sit in a comment beside the rabbitmq service in compose.yaml.
 DEV_USER="dev"
 DEV_PASSWORD="dev-password"
@@ -20,6 +19,22 @@ EXCHANGE="fennel.events"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
+
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+# port_var_unset VAR succeeds when VAR is unset where Compose reads it, in the
+# shell and in .env, so its service publishes on its default host port.
+port_var_unset() { ! docker compose config --environment 2>/dev/null | grep -q "^$1="; }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -70,9 +85,11 @@ take() {
 # Outcome 1
 echo "Outcome 1: docker compose up -d --wait rabbitmq exits 0, and rabbitmq reports healthy."
 up=0
+API=""
 if docker compose up -d --wait rabbitmq >"$TMP/up.out" 2>&1; then
   pass "docker compose up -d --wait rabbitmq exited 0"
   up=1
+  API="$(service_url rabbitmq 15672)/api"
 else
   fail "docker compose up -d --wait rabbitmq exited non-zero:"
   tail -n 20 "$TMP/up.out" | sed 's/^/    /'
@@ -100,26 +117,37 @@ else
 fi
 
 # Outcome 3
-echo "Outcome 3: the only published port of rabbitmq is container port 15672, on 127.0.0.1:15672, and nothing publishes 5672."
+echo "Outcome 3: the only published port of rabbitmq is container port 15672, on host 127.0.0.1 and host port 15672, the default, and nothing publishes 5672."
+# Since task 013 the host port follows FENNEL_RABBITMQ_HOST_PORT, so the check
+# proves the host IP and the container port always, and the host port 15672
+# only when the variable is unset and the port is the default.
+if port_var_unset FENNEL_RABBITMQ_HOST_PORT; then
+  want_published=15672
+else
+  want_published=""
+fi
 if docker compose config --format json >"$TMP/config.json" 2>"$TMP/config.err"; then
   if python3 -I -c '
 import json, sys
 c = json.load(open(sys.argv[1]))
+want_published = sys.argv[2]
 svcs = c.get("services", {})
 svc = svcs.get("rabbitmq")
 if svc is None:
     print("service rabbitmq is absent"); sys.exit(1)
 ports = svc.get("ports") or []
-want = [{"target": 15672, "published": "15672", "host_ip": "127.0.0.1"}]
-got = [{k: p.get(k) for k in ("target", "published", "host_ip")} for p in ports]
+want = [{"target": 15672, "host_ip": "127.0.0.1"}]
+got = [{k: p.get(k) for k in ("target", "host_ip")} for p in ports]
 if got != want:
     print("rabbitmq publishes %r, want %r" % (got, want)); sys.exit(1)
+if want_published and ports[0].get("published") != want_published:
+    print("rabbitmq publishes on host port %r, want %r" % (ports[0].get("published"), want_published)); sys.exit(1)
 for name, s in svcs.items():
     for p in s.get("ports") or []:
         if p.get("published") == "5672" or (name == "rabbitmq" and p.get("target") == 5672):
             print("%s publishes %r" % (name, p)); sys.exit(1)
-' "$TMP/config.json" >"$TMP/ports.out" 2>&1; then
-    pass "only 127.0.0.1:15672 -> 15672"
+' "$TMP/config.json" "$want_published" >"$TMP/ports.out" 2>&1; then
+    pass "only 127.0.0.1:${want_published:-<port>} -> 15672"
   else
     fail "$(cat "$TMP/ports.out")"
   fi

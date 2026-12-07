@@ -4,7 +4,7 @@ The Cart service, in Elixir, with Bandit and Plug for HTTP. `docs/services/cart.
 
 ## Running the service
 
-Compose runs the service as `cart`, and it listens on host port 4000, on loopback only (ADR-0033). From the repository root, start it with `docker compose up -d --build cart`. The service does not wait for any other service, so it starts alone, without `product` and without `rabbitmq`.
+Compose runs the service as `cart`, and it listens on host port 4000, on loopback only (ADR-0033). The host port follows `FENNEL_CART_HOST_PORT`, which a worktree sets empty so that Docker picks a free port (`compose.yaml`), and `docker compose port cart 4000` prints the address. From the repository root, start it with `docker compose up -d --build cart`. The service does not wait for any other service, so it starts alone, without `product` and without `rabbitmq`.
 
 The image runs a `mix release`. The service reads its configuration from the environment, once, at start. A changed value takes a restart.
 
@@ -21,7 +21,7 @@ The release refuses to start if `FENNEL_CART_PRODUCT_URL`, `FENNEL_CART_PRODUCT_
 curl -s localhost:4000/healthz
 ```
 
-The response is `{"status":"ok"}`.
+The response is `{"status":"ok"}`. If the tree publishes `cart` on another port, as a worktree does, replace `localhost:4000` with the address that `docker compose port cart 4000` prints.
 
 Compose probes the same endpoint as the `cart` healthcheck, so `docker compose ps` shows the service as healthy once it answers.
 
@@ -30,7 +30,7 @@ To run the service without Docker:
 1. Fetch the dependencies with `mix deps.get`.
 2. Start the service with `MIX_ENV=prod mix run --no-halt`, with `FENNEL_CART_PRODUCT_URL`, `FENNEL_CART_PRODUCT_TOKEN` and `FENNEL_CART_AMQP_URL` set.
 
-For a `product` that Compose runs, the URL is `http://localhost:8080/v1`. Compose publishes no AMQP port on the host, so a service outside Docker cannot reach the Compose `rabbitmq`, and its checkout returns 502. `config/runtime.exs` reads the three variables only in the `prod` environment. In the `dev` environment the service starts, but adding a CartItem returns 500, and checkout returns 502.
+For a `product` that Compose runs, the URL is `http://localhost:8080/v1`. If the tree publishes `product` on another port, as a worktree does, replace `localhost:8080` with the address that `docker compose port product 8080` prints. Compose publishes no AMQP port on the host, so a service outside Docker cannot reach the Compose `rabbitmq`, and its checkout returns 502. `config/runtime.exs` reads the three variables only in the `prod` environment. In the `dev` environment the service starts, but adding a CartItem returns 500, and checkout returns 502.
 
 ## Calls to product
 

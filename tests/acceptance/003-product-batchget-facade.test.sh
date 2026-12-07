@@ -8,15 +8,32 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-BASE="http://127.0.0.1:8080"
 TOKEN="dev-token"
 ROUTE="/v1/skus:batchGet"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
 
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+CONTAINERS=()
+cleanup() {
+  for c in "${CONTAINERS[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 # req NAME METHOD PATH_AND_QUERY [TOKEN]
 # Sends a request with no body. With TOKEN it carries
@@ -88,7 +105,9 @@ print("&".join("sku_ids=" + u for u in ids))
 }
 
 echo "Setup: docker compose up -d --build product, then wait up to 90 seconds for product to answer."
+BASE=""
 if docker compose up -d --build product >/dev/null 2>&1; then
+  BASE=$(service_url product 8080)
   status=000
   deadline=$((SECONDS + 90))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -181,7 +200,9 @@ check_status products 200
 
 # Outcome 11
 echo "Outcome 11: redocly lint --extends=minimal on contracts/product.openapi.yaml reports no errors."
-if out=$(docker run --rm -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal /spec/product.openapi.yaml 2>&1); then
+LINT="$PROJECT-acc-003-lint-$$"
+CONTAINERS+=("$LINT")
+if out=$(docker run --rm --name "$LINT" -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal /spec/product.openapi.yaml 2>&1); then
   pass "redocly lint exited 0"
 else
   fail "redocly lint exited non-zero:"

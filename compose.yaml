@@ -2,8 +2,22 @@
 # container and its own named volume, so no service can reach another
 # service's data (ADR-0002). RabbitMQ is one service, rabbitmq, and carries
 # the events between services (ADR-0006).
-
-name: fennel
+#
+# The file sets no project name, so Compose names the project after the
+# folder that holds this file. Each checkout of the repository, the main tree
+# or a task's worktree, therefore runs its own stack, with its own containers,
+# network, volumes and images, and a restart in one never touches another.
+#
+# Each published host port comes from a variable, written
+# ${FENNEL_<SERVICE>_HOST_PORT-<default>}:
+#   unset  the service publishes on the default port, the one beside it here.
+#   empty  Docker picks a free port; `docker compose port <service> <port>`
+#          prints it.
+#   set    the service publishes on that port.
+# The main tree leaves the variables unset, so its ports stay fixed. A
+# worktree sets them all empty in its .env, so two trees never contend for a
+# host port, and the acceptance tests find each port at run time. Every port
+# stays on loopback, so nothing off the host reaches it.
 
 # The token cart presents to product. The value is for local use only. Both
 # services refer to it through the alias, so it has one source.
@@ -22,7 +36,8 @@ services:
       FENNEL_PRODUCT_TOKEN_DEV: dev-token
     ports:
       # Loopback only, as for the database.
-      - "127.0.0.1:8080:8080"
+      # The host port follows FENNEL_PRODUCT_HOST_PORT, as the top of the file says.
+      - "127.0.0.1:${FENNEL_PRODUCT_HOST_PORT-8080}:8080"
     depends_on:
       # product migrates its database on start, so it waits until Postgres
       # accepts connections.
@@ -40,7 +55,8 @@ services:
       # database from the host. Loopback only, so nothing off the host
       # reaches it. The host port avoids 5432, which a local Postgres
       # usually holds, and each service takes its own.
-      - "127.0.0.1:54321:5432"
+      # The host port follows FENNEL_PRODUCT_DB_HOST_PORT, as the top of the file says.
+      - "127.0.0.1:${FENNEL_PRODUCT_DB_HOST_PORT-54321}:5432"
     volumes:
       # Postgres 18 stores the data in a major-version subdirectory, so the
       # mount sits at the parent and pg_upgrade never crosses a mount point.
@@ -66,7 +82,8 @@ services:
       FENNEL_CART_AMQP_URL: amqp://cart:cart-password@rabbitmq:5672
     ports:
       # Loopback only, as for product.
-      - "127.0.0.1:4000:4000"
+      # The host port follows FENNEL_CART_HOST_PORT, as the top of the file says.
+      - "127.0.0.1:${FENNEL_CART_HOST_PORT-4000}:4000"
     healthcheck:
       # The runtime image has no curl, so bash opens the connection through
       # /dev/tcp and checks the status line of GET /healthz. Debian's sh is
@@ -90,7 +107,8 @@ services:
       FENNEL_ORDER_DSN: postgres://order:order@order-db:5432/order
     ports:
       # Loopback only, as for product.
-      - "127.0.0.1:4001:4001"
+      # The host port follows FENNEL_ORDER_HOST_PORT, as the top of the file says.
+      - "127.0.0.1:${FENNEL_ORDER_HOST_PORT-4001}:4001"
     depends_on:
       # order migrates its database on start, and exits if it cannot reach
       # it, so it waits until Postgres accepts connections.
@@ -126,7 +144,8 @@ services:
       # Published so mix test reaches the database from the host. Loopback
       # only, so nothing off the host reaches it. The host port avoids 5432,
       # which a local Postgres usually holds, and each service takes its own.
-      - "127.0.0.1:54322:5432"
+      # The host port follows FENNEL_ORDER_DB_HOST_PORT, as the top of the file says.
+      - "127.0.0.1:${FENNEL_ORDER_DB_HOST_PORT-54322}:5432"
     volumes:
       # The mount sits at the parent of the data directory, as for
       # product-db.
@@ -157,7 +176,8 @@ services:
       # Only the management UI, on loopback, so nothing off the host reaches
       # it. Services reach AMQP on the Compose network at rabbitmq:5672, so
       # nothing publishes 5672 on the host.
-      - "127.0.0.1:15672:15672"
+      # The host port follows FENNEL_RABBITMQ_HOST_PORT, as the top of the file says.
+      - "127.0.0.1:${FENNEL_RABBITMQ_HOST_PORT-15672}:15672"
     volumes:
       # The broker loads the exchange, the queues, their bindings and the
       # users from the definitions file at start (rabbitmq/rabbitmq.conf).

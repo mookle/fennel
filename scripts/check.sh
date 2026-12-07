@@ -25,8 +25,12 @@ step docker compose config --quiet
   step mix format --check-formatted
   step mix compile --warnings-as-errors
   step docker compose up -d --wait order-db
+  # order-db's host port follows FENNEL_ORDER_DB_HOST_PORT, and Docker picks
+  # it in a worktree, so the tests ask Compose where the database is.
+  order_db="$(docker compose port order-db 5432)"
   # The tests must not depend on the shell they run in.
-  step env -u FENNEL_ORDER_DSN -u FENNEL_ORDER_PORT mix test
+  step env -u FENNEL_ORDER_DSN -u FENNEL_ORDER_PORT \
+    FENNEL_ORDER_TEST_DSN="postgres://order:order@${order_db}/order" mix test
 )
 
 (

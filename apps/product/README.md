@@ -4,7 +4,7 @@ The catalogue service, in Go. `docs/services/product.md` holds the design, and `
 
 ## Running the service
 
-Compose runs the service as `product`, and it listens on host port 8080, on loopback only (ADR-0033). From the repository root, start it with `docker compose up -d --build product`. Compose starts `product-db` first and waits until it is healthy.
+Compose runs the service as `product`, and it listens on host port 8080, on loopback only (ADR-0033). The host port follows `FENNEL_PRODUCT_HOST_PORT`, which a worktree sets empty so that Docker picks a free port (`compose.yaml`), and `docker compose port product 8080` prints the address. From the repository root, start it with `docker compose up -d --build product`. Compose starts `product-db` first and waits until it is healthy.
 
 The service reads its configuration from the environment, once, at start. A changed value takes a restart.
 
@@ -18,16 +18,16 @@ The service reads its configuration from the environment, once, at start. A chan
 curl -s -H 'Authorization: Bearer dev-token' 'localhost:8080/v1/products?page_size=2'
 ```
 
-A request without an accepted token gets a 401.
+If the tree publishes `product` on another port, as a worktree does, replace `localhost:8080` with the address that `docker compose port product 8080` prints. A request without an accepted token gets a 401.
 
 ## Database
 
-Compose runs the service's Postgres as `product-db` (ADR-0033). It listens on host port 54321, on loopback only, and the user, password and database are all `product`.
+Compose runs the service's Postgres as `product-db` (ADR-0033). It listens on host port 54321, on loopback only, and the user, password and database are all `product`. The host port follows `FENNEL_PRODUCT_DB_HOST_PORT`, as the service's port follows its own variable, and `docker compose port product-db 5432` prints the address.
 
 The binary embeds the migrations and applies them before it serves, so `docker compose up` brings a fresh volume up to date. To apply them without the service:
 
 1. From the repository root, start the database with `docker compose up -d product-db`.
-2. Apply the migrations with `goose -dir migrations postgres "postgres://product:product@localhost:54321/product" up`.
+2. Apply the migrations with `goose -dir migrations postgres "postgres://product:product@localhost:54321/product" up`. If the tree publishes `product-db` on another port, as a worktree does, replace `localhost:54321` with the address that `docker compose port product-db 5432` prints.
 
 The migrations use pressly/goose. If `goose --version` does not print a v3 version, install it with `go install github.com/pressly/goose/v3/cmd/goose@latest`.
 
@@ -40,7 +40,7 @@ The migrations hold schema only. No migration inserts rows, so a migrated databa
 To run the database tests:
 
 1. Start the database, as above. The tests migrate their own schema, so the second step there is optional.
-2. Run `FENNEL_PRODUCT_DSN=postgres://product:product@localhost:54321/product go test ./...`.
+2. Run `FENNEL_PRODUCT_DSN=postgres://product:product@localhost:54321/product go test ./...`. If the tree publishes `product-db` on another port, replace `localhost:54321` in the same way.
 
 A package whose tests need Postgres follows this protocol:
 

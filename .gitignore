@@ -1,3 +1,4 @@
 docs/decisions/scratch
 .tasks/*/.hooks/
 .tasks/current
+.env

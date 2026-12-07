@@ -9,12 +9,29 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-URL="http://127.0.0.1:4001/healthz"
-NETWORK="fennel_default"
-IMAGE="fennel-order"
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
+
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+NETWORK="${PROJECT}_default"
+# image SERVICE prints the name of the image Compose builds for SERVICE.
+image() { echo "$PROJECT-$1"; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+# port_var_unset VAR succeeds when VAR is unset where Compose reads it, in the
+# shell and in .env, so its service publishes on its default host port.
+port_var_unset() { ! docker compose config --environment 2>/dev/null | grep -q "^$1="; }
+IMAGE=$(image order)
 
 TMP=$(mktemp -d)
 CONTAINERS=()
@@ -99,8 +116,10 @@ before=$(docker compose ps --services --status running 2>/dev/null | sort)
 # Outcome 2
 echo "Outcome 2: docker compose up -d --wait order exits 0, and order and order-db report healthy."
 stack_up=0
+BASE=""
 if docker compose up -d --wait order >"$TMP/up.out" 2>&1; then
   stack_up=1
+  BASE=$(service_url order 4001)
   pass "up -d --wait order exited 0"
 else
   fail "docker compose up -d --wait order exited non-zero:"
@@ -137,29 +156,35 @@ else
 fi
 
 # Outcome 3
-echo "Outcome 3: GET $URL returns 200 with {\"status\":\"ok\"} to a request with no Authorization header."
+echo "Outcome 3: GET /healthz on order returns 200 with {\"status\":\"ok\"} to a request with no Authorization header."
 if [ "$stack_up" = 1 ]; then
-  get "http://127.0.0.1:4001" compose
+  get "$BASE" compose
   check_answer compose 200 '{"status":"ok"}'
 else
   fail "the stack is not up"
 fi
 
 # Outcome 4
-echo "Outcome 4: order publishes only 4001 on 127.0.0.1:4001, and order-db only 5432 on 127.0.0.1:54322."
-for spec in "order 4001 4001" "order-db 5432 54322"; do
-  read -r svc target published <<<"$spec"
+echo "Outcome 4: order publishes only 4001 on host 127.0.0.1 and host port 4001, and order-db only 5432 on host 127.0.0.1 and host port 54322, the defaults."
+# Since task 013 each host port follows its variable, so the check proves the
+# host IP and the container port always, and the host port only when the
+# variable is unset and the port is the default.
+for spec in "order 4001 4001 FENNEL_ORDER_HOST_PORT" "order-db 5432 54322 FENNEL_ORDER_DB_HOST_PORT"; do
+  read -r svc target published var <<<"$spec"
+  port_var_unset "$var" || published=""
   if python3 -I -c '
 import json, sys
 s = json.load(open(sys.argv[1])).get("services", {})
 ports = (s.get(sys.argv[2]) or {}).get("ports") or []
-want = [{"target": int(sys.argv[3]), "host_ip": "127.0.0.1", "published": sys.argv[4]}]
-got = [{"target": p.get("target"), "host_ip": p.get("host_ip"), "published": str(p.get("published"))} for p in ports]
-sys.exit(0 if got == want else 1)
+want = [{"target": int(sys.argv[3]), "host_ip": "127.0.0.1"}]
+got = [{"target": p.get("target"), "host_ip": p.get("host_ip")} for p in ports]
+if got != want:
+    sys.exit(1)
+sys.exit(0 if not sys.argv[4] or str(ports[0].get("published")) == sys.argv[4] else 1)
 ' "$TMP/config.json" "$svc" "$target" "$published"; then
-    pass "$svc publishes only $target on 127.0.0.1:$published"
+    pass "$svc publishes only $target on 127.0.0.1:${published:-<port>}"
   else
-    fail "$svc does not publish exactly $target on 127.0.0.1:$published"
+    fail "$svc does not publish exactly $target on 127.0.0.1:${published:-<port>}"
   fi
 done
 
@@ -184,8 +209,8 @@ fi
 
 # The test's own Postgres for lines 7 and 8, on the Compose network, so line 7
 # can stop it without touching order-db.
-DB="fennel-acc-008-db-$$"
-ORDER="fennel-acc-008-order-$$"
+DB="$PROJECT-acc-008-db-$$"
+ORDER="$PROJECT-acc-008-order-$$"
 CONTAINERS+=("$ORDER" "$DB")
 own_db=0
 if docker run -d --name "$DB" --network "$NETWORK" \
@@ -275,13 +300,13 @@ fi
 # in $TMP/NAME.out.
 run_release() {
   local name=$1; shift
-  timeout 90 docker run --rm --name "fennel-acc-008-$name-$$" "$@" "$IMAGE" >"$TMP/$name.out" 2>&1
+  timeout 90 docker run --rm --name "$PROJECT-acc-008-$name-$$" "$@" "$IMAGE" >"$TMP/$name.out" 2>&1
   echo $? >"$TMP/$name.exit"
 }
 
 # Outcome 9
 echo "Outcome 9: the release exits non-zero, saying it cannot reach the database, when the database is unreachable at start."
-CONTAINERS+=("fennel-acc-008-no_db-$$")
+CONTAINERS+=("$PROJECT-acc-008-no_db-$$")
 run_release no_db -e "FENNEL_ORDER_DSN=postgres://order:order@127.0.0.1:1/order"
 code=$(cat "$TMP/no_db.exit")
 if [ "$code" != 0 ] && [ "$code" != 124 ]; then
@@ -304,7 +329,7 @@ for case in unset empty spaces tab; do
     spaces) args=(-e "FENNEL_ORDER_DSN=   ") ;;
     tab) args=(-e "FENNEL_ORDER_DSN=$(printf '\t')") ;;
   esac
-  CONTAINERS+=("fennel-acc-008-dsn_$case-$$")
+  CONTAINERS+=("$PROJECT-acc-008-dsn_$case-$$")
   run_release "dsn_$case" "${args[@]}"
   code=$(cat "$TMP/dsn_$case.exit")
   if [ "$code" != 0 ] && [ "$code" != 124 ] && grep -q 'FENNEL_ORDER_DSN' "$TMP/dsn_$case.out"; then

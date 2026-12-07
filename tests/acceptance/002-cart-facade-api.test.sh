@@ -10,19 +10,37 @@
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
-BASE="http://127.0.0.1:4000"
 UUIDV7_RE='^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 failed=0
 pass() { echo "  ok: $1"; }
 fail() { echo "  FAIL: $1"; failed=1; }
 
+# Each tree runs its own Compose project, named after its folder, and may
+# publish on host ports Docker picks, so the test finds the project and each
+# URL at run time and never hardcodes them (tests/acceptance/README.md).
+PROJECT=$(docker compose config --format json 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+[ -n "$PROJECT" ] || { fail "setup: docker compose config gives no project name"; exit 1; }
+# service_url SERVICE PORT prints the URL at which the host reaches container
+# port PORT of SERVICE, or nothing when SERVICE is not running.
+service_url() {
+  local addr
+  addr=$(docker compose port "$1" "$2" 2>/dev/null | tr -d '\r')
+  [ -n "$addr" ] && echo "http://$addr"
+}
+
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+CONTAINERS=()
+cleanup() {
+  for c in "${CONTAINERS[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 QUEUE="order.purchase.submitted"
 # The dev password sits in a comment beside the rabbitmq service in
-# compose.yaml.
-API="http://127.0.0.1:15672/api"
+# compose.yaml. The setup sets API, the URL of the management API, once
+# rabbitmq is up.
+API=""
 DEV_AUTH="dev:dev-password"
 
 # queue_messages prints the number of messages in $QUEUE, as the broker itself
@@ -73,6 +91,7 @@ str_field() {
 echo "Setup: docker compose up -d --build rabbitmq product cart, then wait up to 60 seconds for /healthz, for an add and for a checkout to succeed."
 queue_ok=0
 if docker compose up -d --build --wait rabbitmq >/dev/null 2>&1; then
+  API="$(service_url rabbitmq 15672)/api"
   # The count of a quorum queue trails the queue by a few seconds.
   deadline=$((SECONDS + 20))
   until [ "$(queue_messages)" = "0" ] || [ "$SECONDS" -ge "$deadline" ]; do sleep 1; done
@@ -84,7 +103,9 @@ if docker compose up -d --build --wait rabbitmq >/dev/null 2>&1; then
 else
   fail "setup: docker compose up -d --wait rabbitmq exited non-zero"
 fi
+BASE=""
 if [ "$queue_ok" = 1 ] && docker compose up -d --build product cart >/dev/null 2>&1; then
+  BASE=$(service_url cart 4000)
   status=000
   deadline=$((SECONDS + 60))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -259,9 +280,11 @@ fi
 
 # Outcome 10
 echo "Outcome 10: contracts/cart.openapi.yaml passes redocly lint with the minimal ruleset."
+LINT="$PROJECT-acc-002-lint-$$"
+CONTAINERS+=("$LINT")
 if [ ! -f contracts/cart.openapi.yaml ]; then
   fail "contracts/cart.openapi.yaml does not exist"
-elif out=$(docker run --rm -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal /spec/cart.openapi.yaml 2>&1); then
+elif out=$(docker run --rm --name "$LINT" -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal /spec/cart.openapi.yaml 2>&1); then
   pass "redocly lint exited 0"
 else
   fail "redocly lint exited non-zero:"

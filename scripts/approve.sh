@@ -99,6 +99,15 @@ mkdir -p "$WORKTREE_ROOT"
 git worktree add -q -b "$branch" "$wt" "$BASE_BRANCH"
 wt="$(cd "$wt" && pwd)"
 
+cat > "$wt/.env"<< EOF
+FENNEL_PRODUCT_HOST_PORT=
+FENNEL_PRODUCT_DB_HOST_PORT=
+FENNEL_CART_HOST_PORT=
+FENNEL_ORDER_HOST_PORT=
+FENNEL_ORDER_DB_HOST_PORT=
+FENNEL_RABBITMQ_HOST_PORT=
+EOF
+
 mkdir -p "$wt/$dir"
 cp "$dir/plan.md" "$dir/plan.lockfile" "$wt/$dir/"
 if [ -f "$dir/log.md" ]; then cp "$dir/log.md" "$wt/$dir/"; else cp .claude/templates/log.md "$wt/$dir/"; fi
@@ -119,7 +128,11 @@ Approved $name.
   Worktree: $wt
   Branch:   $branch (cut from $BASE_BRANCH)
 
-When the task is merged, remove the worktree with: git worktree remove "$wt"
+When the task is merged:
+
+1. Shutdown the worktree stack and remove its volumes: cd "$wt" && docker compose down -v
+2. Remove the worktree: git worktree remove "$wt"
+
 Accept the trust prompt for the new folder, or the role hooks will not run.
 MSG
 
