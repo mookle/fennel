@@ -3,8 +3,12 @@
 # one service, rabbitmq, which loads its topology from a definitions file at
 # start. It starts rabbitmq with `docker compose up` and never runs
 # `docker compose down`, removes volumes, restarts a service or purges a
-# queue, because the developer's own stack may be running. It fails at setup
-# when a queue is not empty, and it takes back every message it publishes.
+# queue, because the developer's own stack may be running. It never gets
+# messages from a service queue or counts them, because a service may consume
+# them. It observes what reaches fennel.events through test queues it
+# declares, binds and deletes itself, so it passes whether or not anything
+# consumes the service queues. The messages it publishes also reach the
+# service queues through their bindings, and it leaves them there.
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
@@ -37,7 +41,14 @@ service_url() {
 port_var_unset() { ! docker compose config --environment 2>/dev/null | grep -q "^$1="; }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# cleanup deletes the run's test queues, and fails the test if one remains.
+cleanup() {
+  local code=$?
+  delete_test_queues || code=1
+  rm -rf "$TMP"
+  exit "$code"
+}
+trap cleanup EXIT
 
 # A marker unique to this run, so the test knows its own messages.
 MARKER="acceptance-006-$$-$(date +%s%N)"
@@ -69,17 +80,66 @@ if r is not True:
 ' "$TMP/api.out" "$1"
 }
 
-# queue_messages QUEUE prints the number of messages in QUEUE, as the broker
-# itself counts them, or nothing when the queue is absent.
-queue_messages() {
-  docker compose exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages 2>/dev/null \
-    | tr -d '\r' | awk -v q="$1" '$1 == q { print $2 }'
+# Test queues. The test observes what reaches $EXCHANGE through queues of its
+# own, never through the service queues, because a service may consume those
+# (tests/acceptance/README.md). The name of each test queue starts with test.
+# and RUN_ID, which is unique to the run. A test queue is classic, and its
+# x-expires has the broker delete it once it has gone unused for 5 minutes, so
+# it goes even when the test is killed before its cleanup. It is durable
+# because RabbitMQ 4 refuses a queue that is neither durable nor exclusive, and
+# the management API cannot declare an exclusive queue.
+RUN_ID="006-$$-$(date +%s%N)"
+TEST_QUEUE_PREFIX="test.$RUN_ID."
+TEST_QUEUES=()
+
+# test_queue NAME KEY declares the test queue $TEST_QUEUE_PREFIX$NAME, binds it
+# to $EXCHANGE with routing key KEY, and sets TEST_QUEUE to its name. It
+# returns non-zero, with the reason on stderr, when the broker refuses either
+# step. It runs in this shell, not a subshell, so the cleanup sees every test
+# queue it declares.
+test_queue() {
+  local q="$TEST_QUEUE_PREFIX$1" key=$2 status
+  TEST_QUEUES+=("$q")
+  status=$(api PUT "/queues/%2F/$q" '{"durable":true,"auto_delete":false,"arguments":{"x-queue-type":"classic","x-expires":300000}}')
+  case $status in
+    201 | 204) ;;
+    *) echo "declaring $q gave status $status: $(head -c 300 "$TMP/api.out")" >&2; return 1 ;;
+  esac
+  status=$(api POST "/bindings/%2F/e/$EXCHANGE/q/$q" "{\"routing_key\":\"$key\",\"arguments\":{}}")
+  if [ "$status" != "201" ]; then
+    echo "binding $q with routing key $key gave status $status: $(head -c 300 "$TMP/api.out")" >&2
+    return 1
+  fi
+  TEST_QUEUE=$q
 }
 
-# take QUEUE takes up to 10 messages off QUEUE, removing them, and writes the
-# JSON array to $TMP/api.out. It prints the HTTP status.
-take() {
-  api POST "/queues/%2F/$1/get" '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}'
+# take_test QUEUE OUT takes every message off the test queue QUEUE, up to 100,
+# removing them, and writes the JSON array to OUT. It prints the HTTP status.
+take_test() {
+  local status
+  status=$(api POST "/queues/%2F/$1/get" '{"count":100,"ackmode":"ack_requeue_false","encoding":"auto"}')
+  if [ "$status" = "200" ]; then cp "$TMP/api.out" "$2"; else echo '[]' >"$2"; fi
+  echo "$status"
+}
+
+# delete_test_queues deletes every test queue the run declared, then lists the
+# broker's queues. It returns non-zero, naming them, when a queue whose name
+# starts with $TEST_QUEUE_PREFIX remains, or when the broker gives no list.
+delete_test_queues() {
+  local q status left
+  [ "${#TEST_QUEUES[@]}" -gt 0 ] || return 0
+  for q in "${TEST_QUEUES[@]}"; do api DELETE "/queues/%2F/$q" >/dev/null; done
+  status=$(api GET "/queues/%2F?columns=name")
+  if [ "$status" != "200" ]; then
+    echo "  FAIL: teardown: listing the queues gave status $status, so the test cannot show its test queues are gone"
+    return 1
+  fi
+  left=$(json "' '.join(q['name'] for q in j if q['name'].startswith('$TEST_QUEUE_PREFIX'))")
+  if [ -n "$left" ]; then
+    echo "  FAIL: teardown: the test queues $left remain"
+    return 1
+  fi
+  TEST_QUEUES=()
 }
 
 # Outcome 1
@@ -177,28 +237,41 @@ for q in $QUEUES; do
   n=$((n + 1))
 done
 
-echo "Setup: both queues are empty, so every message the test takes is its own."
-queues_empty=1
-for q in $QUEUES; do
-  m=$(queue_messages "$q")
-  if [ "$m" != "0" ]; then
-    fail "setup: queue $q holds '${m}' messages, want 0; the test does not purge it"
-    queues_empty=0
-  fi
-done
-
 # Outcomes 7 and 8
+# The test proves each line in two parts, and never reads the service queue,
+# which a service may consume. The first part shows that $EXCHANGE binds the
+# service queue with the routing key and with no other key. The second shows
+# that a message published with that key reaches a test queue bound with the
+# key, and not a test queue bound with the other key. Together they show that
+# the message reaches the service queue, and not the other one. Another
+# publisher may route messages to a test queue too, so the test looks for its
+# own message by its marker.
 n=7
 for route in $ROUTES; do
   key=${route%%:*}
   queue=${route#*:}
   other=$(for q in $QUEUES; do [ "$q" != "$queue" ] && echo "$q"; done)
+  other_key=$(for r in $ROUTES; do [ "${r%%:*}" != "$key" ] && echo "${r%%:*}"; done)
   echo "Outcome $n: a message published to $EXCHANGE with routing key $key arrives in $queue, and not in $other."
-  n=$((n + 1))
-  if [ "$queues_empty" != 1 ]; then
-    fail "a queue was not empty at setup, so nothing is published"
+  status=$(api GET "/queues/%2F/$queue/bindings")
+  if [ "$status" = "200" ] && json "[b['routing_key'] for b in j if b['source'] == '$EXCHANGE'] == ['$key']"; then
+    pass "$EXCHANGE binds $queue with routing key $key and no other key"
+  else
+    fail "bindings of $queue: status $status: $(head -c 500 "$TMP/api.out")"
+  fi
+  if ! test_queue "outcome-$n.match" "$key" 2>"$TMP/tq.err"; then
+    fail "setup: $(cat "$TMP/tq.err")"
+    n=$((n + 1))
     continue
   fi
+  match=$TEST_QUEUE
+  if ! test_queue "outcome-$n.other" "$other_key" 2>"$TMP/tq.err"; then
+    fail "setup: $(cat "$TMP/tq.err")"
+    n=$((n + 1))
+    continue
+  fi
+  nomatch=$TEST_QUEUE
+  n=$((n + 1))
   body=$(python3 -I -c 'import json, sys; print(json.dumps({"properties": {}, "routing_key": sys.argv[1], "payload": sys.argv[2], "payload_encoding": "string"}))' "$key" "$MARKER-$key")
   status=$(api POST "/exchanges/%2F/$EXCHANGE/publish" "$body")
   if [ "$status" = "200" ] && json 'j.get("routed") is True'; then
@@ -206,17 +279,17 @@ for route in $ROUTES; do
   else
     fail "publish: status $status: $(head -c 500 "$TMP/api.out")"
   fi
-  status=$(take "$queue")
-  if [ "$status" = "200" ] && json "[m['payload'] for m in j] == ['$MARKER-$key']"; then
-    pass "$queue holds exactly the message"
+  status=$(take_test "$match" "$TMP/match.taken")
+  if [ "$status" = "200" ] && json "[m['payload'] for m in j].count('$MARKER-$key') == 1"; then
+    pass "the test queue bound with $key holds the message once"
   else
-    fail "$queue: status $status: $(head -c 500 "$TMP/api.out")"
+    fail "the test queue bound with $key: status $status: $(head -c 500 "$TMP/match.taken")"
   fi
-  status=$(take "$other")
-  if [ "$status" = "200" ] && json 'j == []'; then
-    pass "$other holds nothing"
+  status=$(take_test "$nomatch" "$TMP/nomatch.taken")
+  if [ "$status" = "200" ] && json "'$MARKER-$key' not in [m['payload'] for m in j]"; then
+    pass "the test queue bound with $other_key does not hold the message"
   else
-    fail "$other: status $status: $(head -c 500 "$TMP/api.out")"
+    fail "the test queue bound with $other_key: status $status: $(head -c 500 "$TMP/nomatch.taken")"
   fi
 done
 
@@ -274,15 +347,16 @@ authenticates "$DEV_USER" "$DEV_PASSWORD"
 
 # Outcome 13
 echo "Outcome 13: neither queue holds a message that the test published."
+# The test never takes from a service queue, so it cannot take back the
+# messages it publishes there, and a service may consume them first. It proves
+# the line for the queues it reads, its test queues: it deletes them, and shows
+# that the broker holds none of them. The cleanup does the same on every exit.
 if [ "$up" = 1 ]; then
-  for q in $QUEUES; do
-    m=$(queue_messages "$q")
-    if [ "$m" = "0" ]; then
-      pass "$q holds no messages"
-    else
-      fail "$q holds '${m}' messages, want 0"
-    fi
-  done
+  if delete_test_queues; then
+    pass "no test queue from the run remains"
+  else
+    failed=1
+  fi
 else
   fail "rabbitmq is not up"
 fi

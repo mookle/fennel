@@ -13,5 +13,9 @@ This folder holds a stand-in for a real acceptance suite, so the agent team pipe
   - the URL of a service comes from `docker compose port <service> <container port>`, after the test's `docker compose up`.
   - the network is the project name followed by `_default`.
   - the image of a service is the project name followed by `-<service>`.
+- A test observes the broker through test queues of its own, never through the service queues that `rabbitmq/definitions.json` declares. A consumer takes each message from its service queue as it arrives, so a test that gets, counts or purges messages there fails or races once a consumer is attached. A test may still read how a service queue is declared and bound.
+  - A test queue is one the test declares through the management API as `dev`, binds to `fennel.events` with the routing key it watches, reads, and deletes before it exits, whether it passes or fails. Its name starts with `test.` and a part unique to the run. It carries `x-expires`, so the broker deletes an unused queue even when the test is killed.
+  - A message that a test publishes, or causes a service to publish, also reaches any service queue bound with its routing key. The test leaves it there.
+  - The 006 and 007 files define the helpers `test_queue`, `take_test` and `delete_test_queues` in the same way, so a new test can copy them. The helpers use the file's `api` and `json` functions, `EXCHANGE` and `TMP`, and the test calls `delete_test_queues` from its `EXIT` trap.
 - A container a test starts with `docker run` has a name that starts with the project name and `-acc-`, and the test removes it before it exits, whether it passes or fails.
 - `run.sh` runs every `*.test.sh` file and fails if any of them fails, or if a container a test started is left behind.

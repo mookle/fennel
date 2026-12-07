@@ -6,17 +6,21 @@
 #
 # It starts what it needs with `docker compose up` and never runs
 # `docker compose down`, removes volumes, restarts a service or purges a
-# queue, because the developer's own stack may be running. It fails at setup
-# when a queue is not empty, and it takes back every message its checkouts
-# publish. Lines 12, 13, 16 and 17 run the built image with `docker run` on
+# queue, because the developer's own stack may be running. It never gets
+# messages from a service queue or counts them, because a service may consume
+# them. It reads what its checkouts publish from a test queue it declares,
+# binds to fennel.events and deletes itself, so it passes whether or not
+# anything consumes the service queues. The messages its checkouts publish
+# also reach order.purchase.submitted, and it leaves them there. Lines 12, 13,
+# 16 and 17 run the built image with `docker run` on
 # free loopback ports, and remove the containers afterwards.
 set -uo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 CART_ID="019e8a3c-5d20-7a41-9c3e-2b7f1d6e4a80"
 SKU_ID="019df244-fa20-72b6-a1cf-300ff7354d1d"
-QUEUE="order.purchase.submitted"
-OTHER_QUEUE="product.order.accepted"
+EXCHANGE="fennel.events"
+KEY="purchase.submitted"
 # The passwords sit in a comment beside the rabbitmq service in compose.yaml.
 DEV_USER="dev"
 DEV_PASSWORD="dev-password"
@@ -45,9 +49,14 @@ IMAGE=$(image cart)
 
 TMP=$(mktemp -d)
 CONTAINERS=()
+# cleanup removes the containers the test started and deletes the run's test
+# queues, and fails the test if a test queue remains.
 cleanup() {
+  local code=$?
   for c in "${CONTAINERS[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  delete_test_queues || code=1
   rm -rf "$TMP"
+  exit "$code"
 }
 trap cleanup EXIT
 
@@ -87,40 +96,80 @@ api() {
   fi
 }
 
-# queue_messages QUEUE prints the number of messages in QUEUE, as the broker
-# itself counts them, or nothing when the queue is absent.
-queue_messages() {
-  docker compose exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name messages 2>/dev/null \
-    | tr -d '\r' | awk -v q="$1" '$1 == q { print $2 }'
+# json EXPR evaluates a Python expression over the JSON in $TMP/api.out,
+# bound to j, and prints the result. It exits 1 when the expression is false.
+json() {
+  python3 -I -c '
+import json, sys
+j = json.load(open(sys.argv[1]))
+r = eval(sys.argv[2])
+if r is False:
+    sys.exit(1)
+if r is not True:
+    sys.stdout.write(str(r))
+' "$TMP/api.out" "$1"
 }
 
-# wait_messages QUEUE N waits up to 20 seconds for the broker's count of
-# QUEUE to reach N, and prints the last count. The count of a quorum queue
-# trails the queue by a few seconds. It returns non-zero if the count never
-# reaches N.
-wait_messages() {
-  local deadline=$((SECONDS + 20)) m
-  while :; do
-    m=$(queue_messages "$1")
-    [ "$m" = "$2" ] && { echo "$m"; return 0; }
-    [ "$SECONDS" -ge "$deadline" ] && { echo "$m"; return 1; }
-    sleep 1
-  done
+# Test queues. The test observes what reaches $EXCHANGE through queues of its
+# own, never through the service queues, because a service may consume those
+# (tests/acceptance/README.md). The name of each test queue starts with test.
+# and RUN_ID, which is unique to the run. A test queue is classic, and its
+# x-expires has the broker delete it once it has gone unused for 5 minutes, so
+# it goes even when the test is killed before its cleanup. It is durable
+# because RabbitMQ 4 refuses a queue that is neither durable nor exclusive, and
+# the management API cannot declare an exclusive queue.
+RUN_ID="007-$$-$(date +%s%N)"
+TEST_QUEUE_PREFIX="test.$RUN_ID."
+TEST_QUEUES=()
+
+# test_queue NAME KEY declares the test queue $TEST_QUEUE_PREFIX$NAME, binds it
+# to $EXCHANGE with routing key KEY, and sets TEST_QUEUE to its name. It
+# returns non-zero, with the reason on stderr, when the broker refuses either
+# step. It runs in this shell, not a subshell, so the cleanup sees every test
+# queue it declares.
+test_queue() {
+  local q="$TEST_QUEUE_PREFIX$1" key=$2 status
+  TEST_QUEUES+=("$q")
+  status=$(api PUT "/queues/%2F/$q" '{"durable":true,"auto_delete":false,"arguments":{"x-queue-type":"classic","x-expires":300000}}')
+  case $status in
+    201 | 204) ;;
+    *) echo "declaring $q gave status $status: $(head -c 300 "$TMP/api.out")" >&2; return 1 ;;
+  esac
+  status=$(api POST "/bindings/%2F/e/$EXCHANGE/q/$q" "{\"routing_key\":\"$key\",\"arguments\":{}}")
+  if [ "$status" != "201" ]; then
+    echo "binding $q with routing key $key gave status $status: $(head -c 300 "$TMP/api.out")" >&2
+    return 1
+  fi
+  TEST_QUEUE=$q
 }
 
-# queue_consumers QUEUE prints the number of consumers on QUEUE.
-queue_consumers() {
-  docker compose exec -T rabbitmq rabbitmqctl -q list_queues --no-table-headers name consumers 2>/dev/null \
-    | tr -d '\r' | awk -v q="$1" '$1 == q { print $2 }'
-}
-
-# take NAME takes up to 10 messages off the queue, removing them, and writes
-# the JSON array to $TMP/NAME.taken. It prints the HTTP status.
-take() {
+# take_test QUEUE OUT takes every message off the test queue QUEUE, up to 100,
+# removing them, and writes the JSON array to OUT. It prints the HTTP status.
+take_test() {
   local status
-  status=$(api POST "/queues/%2F/$QUEUE/get" '{"count":10,"ackmode":"ack_requeue_false","encoding":"auto"}')
-  cp "$TMP/api.out" "$TMP/$1.taken" 2>/dev/null || echo '[]' >"$TMP/$1.taken"
+  status=$(api POST "/queues/%2F/$1/get" '{"count":100,"ackmode":"ack_requeue_false","encoding":"auto"}')
+  if [ "$status" = "200" ]; then cp "$TMP/api.out" "$2"; else echo '[]' >"$2"; fi
   echo "$status"
+}
+
+# delete_test_queues deletes every test queue the run declared, then lists the
+# broker's queues. It returns non-zero, naming them, when a queue whose name
+# starts with $TEST_QUEUE_PREFIX remains, or when the broker gives no list.
+delete_test_queues() {
+  local q status left
+  [ "${#TEST_QUEUES[@]}" -gt 0 ] || return 0
+  for q in "${TEST_QUEUES[@]}"; do api DELETE "/queues/%2F/$q" >/dev/null; done
+  status=$(api GET "/queues/%2F?columns=name")
+  if [ "$status" != "200" ]; then
+    echo "  FAIL: teardown: listing the queues gave status $status, so the test cannot show its test queues are gone"
+    return 1
+  fi
+  left=$(json "' '.join(q['name'] for q in j if q['name'].startswith('$TEST_QUEUE_PREFIX'))")
+  if [ -n "$left" ]; then
+    echo "  FAIL: teardown: the test queues $left remain"
+    return 1
+  fi
+  TEST_QUEUES=()
 }
 
 # checkout NAME BASE_URL sends a checkout and records the status in
@@ -378,19 +427,15 @@ else
   tail -n 20 "$TMP/up.out" | sed 's/^/    /'
 fi
 
-echo "Setup: $QUEUE is empty and has no consumer, so every message the test takes is its own."
+echo "Setup: declare a test queue bound to $EXCHANGE with routing key $KEY, so the test reads every message its checkouts publish."
 queue_ok=0
-before=$(wait_messages "$QUEUE" 0)
-other_before=$(queue_messages "$OTHER_QUEUE")
-consumers=$(queue_consumers "$QUEUE")
-if [ "$before" != "0" ]; then
-  fail "setup: $QUEUE holds '$before' messages, want 0; the test does not purge it"
-elif [ "$consumers" != "0" ]; then
-  fail "setup: $QUEUE has '$consumers' consumers, want 0; the test could not count its messages"
-elif [ -z "$other_before" ]; then
-  fail "setup: $OTHER_QUEUE is absent"
-else
+if [ "$stack_up" != 1 ]; then
+  fail "setup: the stack is not up, so the test declares no test queue"
+elif test_queue submitted "$KEY" 2>"$TMP/tq.err"; then
+  TQ=$TEST_QUEUE
   queue_ok=1
+else
+  fail "setup: $(cat "$TMP/tq.err")"
 fi
 
 # cart may still be connecting to rabbitmq once its container reports
@@ -411,37 +456,29 @@ echo "Outcome 1: with the Compose stack up, checkout on $BASE returns 202 with {
 if [ "$stack_up" = 1 ] && [ "$queue_ok" = 1 ]; then
   check_202 compose
 else
-  fail "the stack is not up, or the queue was not empty at setup"
+  fail "the stack is not up, or the test queue was not declared"
 fi
 
 # Outcome 2
-echo "Outcome 2: after that checkout, $QUEUE holds exactly one more message than before it, and $OTHER_QUEUE no more."
+echo "Outcome 2: after that checkout, the queue holds exactly one more message than before it, and product.order.accepted holds no more than before."
+# The test never counts a service queue, which a service may consume. It
+# proves the line as task 009 restates it: the checkout delivers exactly one
+# message to the test queue, which was empty before it. cart waits for the
+# broker's confirm before it returns 202, and the broker confirms once the
+# message is in every queue it routes to, so the test queue holds the message
+# when the test takes it. The second half of the line goes: once order
+# publishes order.accepted for each Purchase, a message with that key no
+# longer shows that cart published it. Outcome 3 checks the routing key of the
+# message itself.
 if [ "$stack_up" = 1 ] && [ "$queue_ok" = 1 ]; then
-  # The count stays at one more than before, and does not pass it, while the
-  # other queue's count is read.
-  after=$(wait_messages "$QUEUE" "$((before + 1))")
-  other_after=$(queue_messages "$OTHER_QUEUE")
-  [ "$(queue_messages "$QUEUE")" = "$after" ] || after="$after, then $(queue_messages "$QUEUE")"
-  if [ "$after" = "$((before + 1))" ]; then
-    pass "$QUEUE went from $before to $after"
-  else
-    fail "$QUEUE went from $before to '$after', want $((before + 1))"
-  fi
-  if [ -n "$other_after" ] && [ "$other_after" -le "$other_before" ]; then
-    pass "$OTHER_QUEUE went from $other_before to $other_after"
-  else
-    fail "$OTHER_QUEUE went from $other_before to '$other_after'"
-  fi
-  # Taking the messages is exact, where the count trails: the queue held
-  # exactly one.
-  status=$(take compose)
+  status=$(take_test "$TQ" "$TMP/compose.taken")
   if [ "$status" = "200" ] && python3 -I -c 'import json, sys; sys.exit(0 if len(json.load(open(sys.argv[1]))) == 1 else 1)' "$TMP/compose.taken"; then
-    pass "took exactly one message off $QUEUE"
+    pass "the checkout delivered exactly one message to the test queue"
   else
-    fail "taking the messages: status $status: $(head -c 500 "$TMP/compose.taken")"
+    fail "taking from the test queue: status $status: $(head -c 500 "$TMP/compose.taken")"
   fi
 else
-  fail "the stack is not up, or the queue was not empty at setup"
+  fail "the stack is not up, or the test queue was not declared"
   echo '[]' >"$TMP/compose.taken"
 fi
 
@@ -450,26 +487,27 @@ echo "Outcomes 3 to 10: the message's exchange, routing key, properties, envelop
 if [ "$stack_up" = 1 ] && [ "$queue_ok" = 1 ]; then
   check_message compose
 else
-  fail "the stack is not up, or the queue was not empty at setup"
+  fail "the stack is not up, or the test queue was not declared"
 fi
 
 # Outcome 11
 echo "Outcome 11: checkout returns 202 only after the broker confirmed the message, so the message is in the queue when the 202 arrives."
-# A checkout returns 202, and the test takes the message straight after it.
+# A checkout returns 202, and the test takes the message off the test queue
+# straight after it.
 # The unit tests in apps/cart cover the order of the confirm and the 202, the
 # nack and the 5-second bound, which the running broker cannot be made to
 # give.
 if [ "$stack_up" = 1 ] && [ "$queue_ok" = 1 ]; then
   checkout confirmed "$BASE"
   check_202 confirmed
-  status=$(take confirmed)
+  status=$(take_test "$TQ" "$TMP/confirmed.taken")
   if [ "$status" = "200" ] && python3 -I -c 'import json, sys; sys.exit(0 if len(json.load(open(sys.argv[1]))) == 1 else 1)' "$TMP/confirmed.taken"; then
-    pass "the message was in $QUEUE as soon as checkout returned 202"
+    pass "the message was in the test queue as soon as checkout returned 202"
   else
-    fail "straight after the 202, taking from $QUEUE gave status $status: $(head -c 500 "$TMP/confirmed.taken")"
+    fail "straight after the 202, taking from the test queue gave status $status: $(head -c 500 "$TMP/confirmed.taken")"
   fi
 else
-  fail "the stack is not up, or the queue was not empty at setup"
+  fail "the stack is not up, or the test queue was not declared"
 fi
 
 # Outcome 12
@@ -542,7 +580,7 @@ wait_connection() {
   return 1
 }
 if [ "$queue_ok" != 1 ]; then
-  fail "the queue was not empty at setup, so nothing is published"
+  fail "the test queue was not declared, so nothing is published"
 elif run_cart reconnect "$AMQP_URL"; then
   started=$(docker inspect -f '{{.State.StartedAt}}' "$CART_NAME")
   if first=$(wait_connection "$CART_NAME"); then
@@ -571,13 +609,13 @@ elif run_cart reconnect "$AMQP_URL"; then
       sleep 1
     done
     check_202 reconnect
-    status=$(take reconnect)
+    status=$(take_test "$TQ" "$TMP/reconnect.taken")
     if [ "$status" = "200" ] && python3 -I -c '
 import json, sys
 m = json.load(open(sys.argv[1]))
 sys.exit(0 if len(m) == 1 and json.loads(m[0]["payload"])["data"]["purchase_id"] == sys.argv[2] else 1)
 ' "$TMP/reconnect.taken" "$PURCHASE_ID" 2>/dev/null; then
-      pass "reconnect: $QUEUE held one message, purchase.submitted for the fixed purchase id"
+      pass "reconnect: the test queue held one message, purchase.submitted for the fixed purchase id"
     else
       fail "reconnect: took status $status: $(head -c 500 "$TMP/reconnect.taken")"
     fi
@@ -637,21 +675,17 @@ sys.exit(0 if json.load(open(sys.argv[1])) == {"sku_id": sys.argv[2], "quantity"
   else
     fail "add: status $add, body $(cat "$TMP/add.body")"
   fi
-  # Every earlier message was taken, so the queue is empty unless create or
-  # add published one. Taking is exact, where the count trails.
-  status=$(take create_add)
+  # Every earlier message was taken off the test queue, so it is empty unless
+  # create or add published one with routing key $KEY, as the service queue
+  # order.purchase.submitted would hold it.
+  status=$(take_test "$TQ" "$TMP/create_add.taken")
   if [ "$status" = "200" ] && python3 -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])) == [] else 1)' "$TMP/create_add.taken"; then
-    pass "$QUEUE holds no message"
+    pass "the test queue holds no message"
   else
-    fail "$QUEUE: status $status: $(head -c 500 "$TMP/create_add.taken")"
+    fail "the test queue: status $status: $(head -c 500 "$TMP/create_add.taken")"
   fi
 else
-  fail "the stack is not up, or the queue was not empty at setup"
-fi
-
-# The test leaves the queue as it found it.
-if [ "$queue_ok" = 1 ] && ! m=$(wait_messages "$QUEUE" 0); then
-  fail "teardown: $QUEUE holds '$m' messages after the test, want 0"
+  fail "the stack is not up, or the test queue was not declared"
 fi
 
 exit "$failed"
