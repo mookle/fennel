@@ -57,3 +57,4 @@ Add a new file under `docs/decisions/` in the format `XXXX-title-slug.md`, where
 | [0034](0034-broker-topology-from-definitions-file.md) | The broker loads its topology from a definitions file | Accepted |
 | [0035](0035-each-checkout-runs-its-own-compose-stack.md) | Each checkout runs its own Compose stack | Accepted |
 | [0036](0036-each-service-queue-has-its-own-dead-letter-queue.md) | Each service queue has its own dead-letter queue, set by policy | Accepted |
+| [0037](0037-system-tests-run-behave-on-a-throwaway-stack.md) | System tests run in behave on a throwaway stack | Accepted |

@@ -1,0 +1,50 @@
+# Laid over the repository's compose.yaml for the run's project, the
+# Compose project that run.sh starts for one run of the suite. run.sh sets
+# every variable below; nothing else uses this file.
+#
+# The services take the images that `docker compose build` built for the
+# tree's project, so the run builds none of its own, and run.sh starts them
+# with --no-build.
+services:
+  product:
+    image: ${FENNEL_PRODUCT_IMAGE:?run.sh sets FENNEL_PRODUCT_IMAGE}
+  cart:
+    image: ${FENNEL_CART_IMAGE:?run.sh sets FENNEL_CART_IMAGE}
+  order:
+    image: ${FENNEL_ORDER_IMAGE:?run.sh sets FENNEL_ORDER_IMAGE}
+
+  # The suite's runner: behave, in the image tests/system/Dockerfile builds.
+  # It is a container on the run's network, so it reaches each service by its
+  # service name and container port, as a peer service does. The profile keeps
+  # it out of `docker compose up`; run.sh starts it with `docker compose run`.
+  runner:
+    image: ${FENNEL_RUNNER_IMAGE:?run.sh sets FENNEL_RUNNER_IMAGE}
+    profiles: [runner]
+    entrypoint: ["behave"]
+    working_dir: ${FENNEL_REPO_DIR:?run.sh sets FENNEL_REPO_DIR}/tests/system
+    volumes:
+      # The repository, read-only, at the path it has on the host. A Compose
+      # command the runner sends then resolves each relative path in
+      # compose.yaml to the same host path as run.sh does, and
+      # `docker compose config` in the repository names the tree's project.
+      - ${FENNEL_REPO_DIR}:${FENNEL_REPO_DIR}:ro
+      # The Docker socket, for the scenarios that start, stop or inspect
+      # containers.
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      PYTHONPATH: ${FENNEL_REPO_DIR}/tests/system
+      FENNEL_REPO_DIR: ${FENNEL_REPO_DIR}
+      FENNEL_RUN_PROJECT: ${FENNEL_RUN_PROJECT:?run.sh sets FENNEL_RUN_PROJECT}
+      FENNEL_RUN_NETWORK: ${FENNEL_RUN_NETWORK:?run.sh sets FENNEL_RUN_NETWORK}
+      FENNEL_PRODUCT_IMAGE: ${FENNEL_PRODUCT_IMAGE}
+      FENNEL_CART_IMAGE: ${FENNEL_CART_IMAGE}
+      FENNEL_ORDER_IMAGE: ${FENNEL_ORDER_IMAGE}
+      FENNEL_RUNNER_IMAGE: ${FENNEL_RUNNER_IMAGE}
+      # Empty, as run.sh sets them, so a Compose command the runner sends to
+      # the run's project leaves the host ports to Docker.
+      FENNEL_PRODUCT_HOST_PORT: ""
+      FENNEL_PRODUCT_DB_HOST_PORT: ""
+      FENNEL_CART_HOST_PORT: ""
+      FENNEL_ORDER_HOST_PORT: ""
+      FENNEL_ORDER_DB_HOST_PORT: ""
+      FENNEL_RABBITMQ_HOST_PORT: ""

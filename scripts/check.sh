@@ -48,4 +48,6 @@ done
 
 step docker compose build
 step tests/acceptance/run.sh
+step tests/system/check-code.sh
+step tests/system/run.sh
 
