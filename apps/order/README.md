@@ -57,6 +57,6 @@ If the `order` container holds port 4001, set `FENNEL_ORDER_PORT` to another por
 3. If the tree publishes `order-db` on a port other than 54322, set `FENNEL_ORDER_TEST_DSN` to `postgres://order:order@$(docker compose port order-db 5432)/order`.
 4. Run `mix test`.
 
-`mix test` cannot reach the broker, since Compose does not publish port 5672 on the host. The tests run the consumer on `Broadway.DummyProducer`, and put stand-ins for the broker behind the publisher and the consumer's connection, so no test needs `FENNEL_ORDER_AMQP_URL`. `tests/acceptance/order-consumes-purchase-submitted.test.sh` proves delivery through the running stack.
+`mix test` cannot reach the broker, since Compose does not publish port 5672 on the host. The tests run the consumer on `Broadway.DummyProducer`, and put stand-ins for the broker behind the publisher and the consumer's connection, so no test needs `FENNEL_ORDER_AMQP_URL`. `tests/system/features/order-consumes-purchase-submitted.feature` proves delivery through the running stack.
 
 The tests call the router directly and start no listener, so they run while the container holds port 4001. Each test that reaches the database runs in an Ecto SQL sandbox transaction, which rolls back, so a test leaves no rows behind. The test run does not migrate the database, so a test sees only the tables that the database already holds.

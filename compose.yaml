@@ -16,7 +16,8 @@
 #   set    the service publishes on that port.
 # The main tree leaves the variables unset, so its ports stay fixed. A
 # worktree sets them all empty in its .env, so two trees never contend for a
-# host port, and the acceptance tests find each port at run time. Every port
+# host port, and a tool that needs a port finds it at run time with
+# docker compose port, as scripts/check.sh does for order-db. Every port
 # stays on loopback, so nothing off the host reaches it.
 
 # The token cart presents to product. The value is for local use only. Both
@@ -175,7 +176,7 @@ services:
     hostname: rabbitmq
     # Each service has its own broker user, as each caller of product has its
     # own token (ADR-0033). dev is the operator user, for the management UI
-    # and the acceptance tests. The definitions file holds only a hash of each
+    # and the system tests. The definitions file holds only a hash of each
     # password. These passwords are for local use only:
     #   cart     cart-password
     #   order    order-password

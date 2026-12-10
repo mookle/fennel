@@ -30,7 +30,7 @@ Run every command from the repository root.
 
 ## Layout
 
-- `features/*.feature`: one feature for each capability. A scenario that ports a check of `tests/acceptance/` carries the tag `@<task>-outcome-<n>`.
+- `features/*.feature`: one feature for each capability. A scenario tagged `@<task>-outcome-<n>` proves Outcome line `<n>` of task `<task>`.
 - `features/steps/`: the step modules, one for each domain (cart, product, order, broker, stack), and `common.py`.
 - `features/environment.py`: behave's hooks.
 - `support/`: everything the steps call that is not a step, and its tests, `support/test_*.py`.

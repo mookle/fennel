@@ -18,8 +18,9 @@ cd "$root"
 tree="$(docker compose config --format yaml 2>/dev/null | sed -n 's/^name: //p' | head -n 1)"
 [ -n "$tree" ] || { echo "run.sh: docker compose config gives no project name" >&2; exit 1; }
 
-# The run's project. Its name must not start with "$tree-acc-", the prefix
-# that tests/acceptance/run.sh reports as left behind.
+# The run's project. Its name differs from the tree's project, and the time
+# and this shell's pid make it unique to the run, because cleanup removes
+# everything that carries it.
 run="$tree-system-$(date +%s)-$$"
 
 export FENNEL_REPO_DIR="$root"

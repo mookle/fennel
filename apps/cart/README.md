@@ -68,4 +68,4 @@ The service starts and reports healthy without the broker. It connects in the ba
 
 The tests call the router directly and start no listener, so they run while the container holds port 4000. They stub `product` with `Req.Test`, so they need no running `product`, and the stub that answers 200 serves the `SkuBatch` example it reads from `contracts/product.openapi.yaml` (ADR-0015).
 
-Compose publishes no AMQP port on the host, so `mix test` cannot reach the broker. The tests put `Cart.FakeBroker` in place of RabbitMQ, and validate the published `data` against the schema they read from `contracts/events.md`. `tests/acceptance/007-cart-publishes-on-checkout.test.sh` proves delivery through the running stack.
+Compose publishes no AMQP port on the host, so `mix test` cannot reach the broker. The tests put `Cart.FakeBroker` in place of RabbitMQ, and validate the published `data` against the schema they read from `contracts/events.md`. `tests/system/features/checkout-publishes.feature` proves delivery through the running stack.
