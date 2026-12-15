@@ -1,6 +1,6 @@
-"""What one scenario holds: its AMQP channel, the containers it starts, and
-the services it stops or reconfigures. Each comes back when the scenario
-ends, whether it passed or failed, through behave's cleanups."""
+"""What one scenario holds: its AMQP channel, and the containers it starts.
+Each goes when the scenario ends, whether it passed or failed, through
+behave's cleanups."""
 
 from support import broker, docker
 
@@ -9,6 +9,9 @@ def begin(context) -> None:
     """Called before each scenario."""
     context.containers = docker.Containers()
     context.add_cleanup(context.containers.remove_all)
+    # The container of the scenario's own that its steps address, once it
+    # starts one (support/services.py).
+    context.container = None
     context.replies = {}
     context.queues = {}
     context.amqp = None
@@ -23,13 +26,6 @@ def amqp(context):
         context.add_cleanup(_close, connection)
         context.amqp = broker.channel(connection)
     return context.amqp
-
-
-def touch(context, service: str) -> None:
-    """Records that the scenario stops, restarts or reconfigures SERVICE of the
-    run's project, so the service is running and healthy again when the
-    scenario ends."""
-    context.add_cleanup(docker.restore, service)
 
 
 def _close(connection) -> None:

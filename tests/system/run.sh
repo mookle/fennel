@@ -3,7 +3,7 @@
 # starts a Compose project of its own from them, runs behave in a container on
 # that project's network, and removes the project with its volumes when it
 # exits, whether the run passed, failed or was interrupted. Every argument
-# goes to behave, for example `tests/system/run.sh features/cart-api.feature`
+# goes to behave, for example `tests/system/run.sh features/checkout.feature`
 # or `tests/system/run.sh --tags=@007-outcome-2`. It needs nothing on the host
 # but Docker with the Compose plugin.
 #

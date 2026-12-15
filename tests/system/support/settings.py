@@ -7,11 +7,13 @@ environment, so no support or step code holds one of them as a literal.
 
 import os
 
-# How long a step waits for an event to arrive.
+# How long a step waits for something that has started to happen: an event
+# to arrive, a log line to appear, a reply to change.
 EVENT_TIMEOUT = 30.0
+# How long a step waits for a container to start and serve.
+START_TIMEOUT = 60.0
 # How long a step that asserts exactly N events keeps reading after the Nth
-# arrives, so that one more would show. A log line that must appear once is
-# held to the same window.
+# arrives, so that one more would show.
 SETTLE_WINDOW = 3.0
 
 # The label every container a scenario starts with docker run carries, with
@@ -22,18 +24,26 @@ RUN_LABEL = "fennel.system.run"
 # port (compose.yaml).
 CART_URL = "http://cart:4000"
 PRODUCT_URL = "http://product:8080"
-ORDER_URL = "http://order:4001"
 MANAGEMENT_URL = "http://rabbitmq:15672/api"
 AMQP_HOST = "rabbitmq"
 AMQP_PORT = 5672
+# The port each service listens on inside its container.
+CART_PORT = 4000
+PRODUCT_PORT = 8080
+ORDER_PORT = 4001
 
 # The product URL compose.yaml gives cart.
 PRODUCT_URL_FOR_CART = "http://product:8080/v1"
-# The token product accepts from dev (compose.yaml).
+# The token product accepts from cart, and the one it accepts from dev
+# (compose.yaml).
+CART_TOKEN = "cart-token"
 PRODUCT_DEV_TOKEN = "dev-token"
 # The DSNs compose.yaml gives product and order.
 PRODUCT_DSN = "postgres://product:product@product-db:5432/product"
 ORDER_DSN = "postgres://order:order@order-db:5432/order"
+# Hosts on the run's network that accept no AMQP connection: each runs, but
+# listens on its own port only.
+NO_BROKER_HOSTS = {"cart": "product", "order": "order-db", "product": "product-db"}
 
 # The broker's users and passwords, from the comment beside rabbitmq in
 # compose.yaml. dev is the operator user the suite reads the broker as.
@@ -46,19 +56,6 @@ BROKER_PASSWORDS = {
 }
 
 EVENTS_EXCHANGE = "fennel.events"
-DEAD_LETTER_EXCHANGE = "fennel.dead-letter"
-
-# Each service that publishes a port: its port variable, its default host port
-# and its container port (compose.yaml).
-PUBLISHED_PORTS = {
-    "product": ("FENNEL_PRODUCT_HOST_PORT", "8080", 8080),
-    "product-db": ("FENNEL_PRODUCT_DB_HOST_PORT", "54321", 5432),
-    "cart": ("FENNEL_CART_HOST_PORT", "4000", 4000),
-    "order": ("FENNEL_ORDER_HOST_PORT", "4001", 4001),
-    "order-db": ("FENNEL_ORDER_DB_HOST_PORT", "54322", 5432),
-    "rabbitmq": ("FENNEL_RABBITMQ_HOST_PORT", "15672", 15672),
-}
-AMQP_CONTAINER_PORT = 5672
 
 
 def env(name: str) -> str:

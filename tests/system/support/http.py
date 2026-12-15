@@ -1,7 +1,6 @@
 """HTTP calls to the services, with no Authorization header unless a step
 gives a token."""
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,14 +30,6 @@ class Reply:
 
     def media_type(self) -> str:
         return self.header("Content-Type").split(";")[0].strip().lower()
-
-    def json(self) -> Any:
-        try:
-            return json.loads(self.text)
-        except ValueError:
-            raise AssertionError(
-                f"{self.method} {self.url} replied with a body that is not JSON: {self.text[:300]!r}"
-            ) from None
 
     def decode(self, cls: type) -> Any:
         return decode_json(cls, self.text)

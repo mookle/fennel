@@ -64,11 +64,6 @@ class OrderAccepted:
 
 
 @dataclass(frozen=True)
-class Health:
-    status: str
-
-
-@dataclass(frozen=True)
 class CartCreated:
     id: str
 

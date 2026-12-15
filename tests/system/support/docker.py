@@ -6,7 +6,6 @@ docker run, gives each the run's label, and removes them all at the end of
 the scenario.
 """
 
-import os
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -150,11 +149,6 @@ def env_args(env: dict[str, str | None]) -> list[str]:
     return args
 
 
-def without(names: list[str]) -> dict[str, str]:
-    """This process's environment without the variables NAMES."""
-    return {k: v for k, v in os.environ.items() if k not in names}
-
-
 class Containers:
     """The containers one scenario starts with docker run."""
 
@@ -194,40 +188,7 @@ class Containers:
         run(args, check=True)
         return name
 
-    def run_to_exit(
-        self,
-        image: str,
-        hint: str,
-        env: dict[str, str | None],
-        timeout: float,
-        network: str | None = None,
-    ) -> Result:
-        """Runs IMAGE in the foreground until it exits, or for TIMEOUT seconds,
-        and returns its code, None on the timeout, and its output."""
-        name = self.name(hint)
-        args = [
-            "docker",
-            "run",
-            "--rm",
-            "--name",
-            name,
-            "--label",
-            f"{settings.RUN_LABEL}={settings.run_project()}",
-        ]
-        if network:
-            args += ["--network", network]
-        result = run(args + env_args(env) + [image], timeout=timeout)
-        run(["docker", "rm", "-f", "-v", name])
-        return result
-
     def remove_all(self) -> None:
         for name in self.names:
             run(["docker", "rm", "-f", "-v", name])
         self.names = []
-
-
-def url_password(url: str) -> str:
-    """The password in URL, of the form scheme://user:password@host."""
-    userinfo = url.split("://", 1)[1].split("@", 1)[0]
-    (_, password) = userinfo.split(":", 1)
-    return password

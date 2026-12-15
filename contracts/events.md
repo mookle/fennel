@@ -119,6 +119,59 @@ The model puts the payment method selection on the cart, but the event does **no
 }
 ```
 
+#### Example
+
+One complete message, with lines from two shops.
+
+```json
+{
+  "id": "019e8a3c-8a61-7c3d-9e47-5b2f0a1c6d98",
+  "type": "purchase.submitted",
+  "occurred_at": "2026-07-22T10:20:30Z",
+  "version": 1,
+  "data": {
+    "purchase_id": "019e8a3c-7f14-7b92-8d05-6c1a9e3f2b57",
+    "user_id": "user_1",
+    "delivery_address": {
+      "name": "Ada Lovelace",
+      "line1": "12 Fennel Street",
+      "city": "London",
+      "postcode": "N1 9GU",
+      "country_id": "GB"
+    },
+    "shipping": {
+      "currency": "GBP",
+      "total": "3.9500",
+      "lines": [
+        { "sku_id": "019df244-fa20-72b6-a1cf-300ff7354d1d", "cost": "3.9500" },
+        { "sku_id": "019dfdbc-4f70-7952-bc65-165ee40433e7", "cost": "0.0000" }
+      ]
+    },
+    "lines": [
+      {
+        "sku_id": "019df244-fa20-72b6-a1cf-300ff7354d1d",
+        "shop_id": "shop_42",
+        "sku_code": "APN0MTS",
+        "name": "A Pretty necklace",
+        "description": "Hand-made silver pendant on a fine chain.",
+        "unit_price": "24.0000",
+        "currency": "GBP",
+        "quantity": 1
+      },
+      {
+        "sku_id": "019dfdbc-4f70-7952-bc65-165ee40433e7",
+        "shop_id": "shop_7",
+        "sku_code": "BWS0",
+        "name": "Beeswax Wrap Set",
+        "unit_price": "12.5000",
+        "currency": "GBP",
+        "quantity": 2
+      }
+    ]
+  }
+}
+```
+
 #### Consumer behaviour (`order`)
 
 1. Look up `purchase_id` in `processed_events`. If it is present, ack and stop.
@@ -167,6 +220,28 @@ Acceptance is also the seam where the deferred onward process reattaches. Invoic
 ```
 
 The payload carries only what the consumer needs. `product` decrements stock. It has no use for the prices, the names or the address. It either owns those already, or it has no business to see them.
+
+#### Example
+
+One complete message, for the `shop_42` Order of the `purchase.submitted` example above.
+
+```json
+{
+  "id": "019e8a3d-2f10-7b84-a3d1-6c9e0f2b5a48",
+  "type": "order.accepted",
+  "occurred_at": "2026-07-22T10:20:31Z",
+  "version": 1,
+  "data": {
+    "order_id": "019e8a3d-1c42-7a15-8b3e-4d6f2a9c0e71",
+    "purchase_id": "019e8a3c-7f14-7b92-8d05-6c1a9e3f2b57",
+    "shop_id": "shop_42",
+    "accepted_at": "2026-07-22T10:20:31Z",
+    "lines": [
+      { "sku_id": "019df244-fa20-72b6-a1cf-300ff7354d1d", "quantity": 1 }
+    ]
+  }
+}
+```
 
 #### Consumer behaviour (`product`)
 

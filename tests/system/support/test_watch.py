@@ -4,7 +4,13 @@ import time
 
 import pytest
 
-from support.watch import expect_exactly, expect_none_before, expect_one, wait_for
+from support.watch import (
+    StartingWith,
+    expect_exactly,
+    expect_none_before,
+    expect_one,
+    wait_for,
+)
 
 
 class FakeQueue:
@@ -99,4 +105,17 @@ def test_expect_none_before_returns_the_control():
             q, is_a, lambda m: m == "control", "an a", "the control", timeout=1
         )
         == "control"
+    )
+
+
+def test_starting_with_counts_the_first_message_and_then_reads_the_source():
+    q = FakeQueue("q", [(0.05, "a2")])
+    with pytest.raises(AssertionError, match="after the 1 expected"):
+        expect_one(StartingWith("a1", q), is_a, "an a", timeout=1, settle=0.3)
+
+
+def test_starting_with_gives_the_first_message_when_the_source_holds_none():
+    q = FakeQueue("q", [])
+    assert (
+        expect_one(StartingWith("a1", q), is_a, "an a", timeout=1, settle=0.1) == "a1"
     )

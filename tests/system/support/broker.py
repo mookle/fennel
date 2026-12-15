@@ -1,10 +1,11 @@
-"""The broker, as the suite sees it: over AMQP as dev, through the management
-API, and through rabbitmqctl in the rabbitmq container.
+"""The broker, as the suite sees it: over AMQP as dev, and through the
+management API.
 
-A scenario observes the broker through test queues of its own. A test queue
-is exclusive and server-named, declared as dev over the scenario's AMQP
+A scenario observes events through test queues of its own. A test queue is
+exclusive and server-named, declared as dev over the scenario's AMQP
 connection and bound to the exchange it watches, so the broker deletes it
-when the connection closes at the end of the scenario.
+when the connection closes at the end of the scenario. A dead-letter queue
+has no consumer, so a scenario reads it directly.
 """
 
 import json
@@ -16,7 +17,6 @@ from typing import Any
 import pika
 import requests
 
-from support import docker
 from support.settings import (
     AMQP_HOST,
     AMQP_PORT,
@@ -28,15 +28,12 @@ from support.settings import (
 
 @dataclass(frozen=True)
 class Message:
-    """A message as a test queue received it."""
+    """A message as a queue gave it."""
 
     exchange: str
     routing_key: str
     properties: pika.BasicProperties
     body: bytes
-
-    def json(self) -> Any:
-        return json.loads(self.body)
 
     def x_death_reason(self) -> str:
         headers = self.properties.headers
@@ -50,12 +47,11 @@ class Message:
         )
 
 
-def connect(
-    user: str = DEV_USER, password: str | None = None
-) -> pika.BlockingConnection:
-    """Opens an AMQP connection to the run's broker. Heartbeats are off, so the
-    connection survives a step that keeps the suite away from it for a while."""
-    credentials = pika.PlainCredentials(user, password or BROKER_PASSWORDS[user])
+def connect() -> pika.BlockingConnection:
+    """Opens an AMQP connection to the run's broker as dev. Heartbeats are off,
+    so the connection survives a step that keeps the suite away from it for a
+    while."""
+    credentials = pika.PlainCredentials(DEV_USER, BROKER_PASSWORDS[DEV_USER])
     return pika.BlockingConnection(
         pika.ConnectionParameters(
             host=AMQP_HOST,
@@ -68,27 +64,19 @@ def connect(
     )
 
 
-class TestQueue:
-    """An exclusive, server-named queue bound to EXCHANGE with ROUTING_KEY."""
+class _Reader:
+    """Reads the queue QUEUE one message at a time, with basic.get."""
 
-    __test__ = False
+    queue: str
+    name: str
+    auto_ack: bool
 
-    def __init__(
-        self,
-        channel: Any,
-        exchange: str,
-        routing_key: str,
-        arguments: dict[str, Any] | None = None,
-    ):
+    def __init__(self, channel: Any):
         self.channel = channel
-        result = channel.queue_declare(queue="", exclusive=True, arguments=arguments)
-        self.queue = result.method.queue
-        channel.queue_bind(queue=self.queue, exchange=exchange, routing_key=routing_key)
-        self.name = f"the test queue bound to {exchange} with routing key {routing_key}"
 
     def next(self, timeout: float) -> Message | None:
-        """Takes the next message off the queue, acking it, or returns None when
-        none arrives within TIMEOUT seconds."""
+        """Takes the next message off the queue, or returns None when none
+        arrives within TIMEOUT seconds."""
         deadline = time.monotonic() + timeout
         while True:
             message = self.take()
@@ -103,11 +91,46 @@ class TestQueue:
         """Takes one message off the queue at once, or returns None when it is
         empty."""
         method, properties, body = self.channel.basic_get(
-            queue=self.queue, auto_ack=True
+            queue=self.queue, auto_ack=self.auto_ack
         )
         if method is None:
             return None
         return Message(method.exchange, method.routing_key, properties, body)
+
+
+class TestQueue(_Reader):
+    """An exclusive, server-named queue bound to EXCHANGE with ROUTING_KEY. It
+    acks each message it takes."""
+
+    __test__ = False
+    auto_ack = True
+
+    def __init__(
+        self,
+        channel: Any,
+        exchange: str,
+        routing_key: str,
+        arguments: dict[str, Any] | None = None,
+    ):
+        super().__init__(channel)
+        result = channel.queue_declare(queue="", exclusive=True, arguments=arguments)
+        self.queue = result.method.queue
+        channel.queue_bind(queue=self.queue, exchange=exchange, routing_key=routing_key)
+        self.name = f"the test queue bound to {exchange} with routing key {routing_key}"
+
+
+class DeadLetterQueue(_Reader):
+    """The dead-letter queue of the service queue SERVICE_QUEUE. It acks
+    nothing, so every message it takes goes back to the queue when the
+    scenario's connection closes, and the queue keeps what other scenarios
+    left there."""
+
+    auto_ack = False
+
+    def __init__(self, channel: Any, service_queue: str):
+        super().__init__(channel)
+        self.queue = f"{service_queue}.dead-letter"
+        self.name = self.queue
 
 
 def publish(
@@ -148,7 +171,7 @@ class Reply:
         return json.loads(self.text)
 
 
-def management(method: str, path: str, body: Any = None) -> Reply:
+def management(method: str, path: str) -> Reply:
     """Calls the management API as dev."""
     session = requests.Session()
     session.trust_env = False
@@ -156,7 +179,6 @@ def management(method: str, path: str, body: Any = None) -> Reply:
         method,
         MANAGEMENT_URL + path,
         auth=(DEV_USER, BROKER_PASSWORDS[DEV_USER]),
-        json=body,
         timeout=10,
     )
     return Reply(r.status_code, r.text)
@@ -165,31 +187,6 @@ def management(method: str, path: str, body: Any = None) -> Reply:
 def quote(name: str) -> str:
     """NAME as one segment of a management API path."""
     return urllib.parse.quote(name, safe="")
-
-
-def queue_stat(queue: str, field: str) -> str:
-    """FIELD of QUEUE, such as messages_ready or consumers, as the broker itself
-    counts it. The management API's counts lag behind the broker's."""
-    out = docker.compose(
-        "exec",
-        "-T",
-        "rabbitmq",
-        "rabbitmqctl",
-        "-q",
-        "list_queues",
-        "--no-table-headers",
-        "name",
-        field,
-        check=True,
-        merge=False,
-    )
-    rows = [line.split() for line in out.output.splitlines() if line.strip()]
-    values = [row[1] for row in rows if row[0] == queue]
-    if len(values) != 1:
-        raise AssertionError(
-            f"rabbitmqctl lists {len(values)} queues named {queue}: {out.output[:500]}"
-        )
-    return values[0]
 
 
 def consumers_from(queue: str, peer_host: str) -> int:

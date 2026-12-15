@@ -2,14 +2,12 @@
 strings, and replies held to an exact status."""
 
 import re
-from datetime import UTC, datetime
 
 from support.http import Reply
 
 UUIDV7 = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
-RFC3339_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
 AMOUNT = re.compile(r"^-?\d+\.\d{4}$")
 
 
@@ -30,19 +28,6 @@ def json_media_type(reply: Reply) -> None:
 def uuidv7(value: str, what: str) -> None:
     if not UUIDV7.match(value):
         raise AssertionError(f"{what} is {value!r}, want a lowercase UUIDv7")
-
-
-def timestamp(value: str, what: str) -> float:
-    """VALUE, an RFC 3339 UTC timestamp, in seconds since the epoch."""
-    if not RFC3339_UTC.match(value):
-        raise AssertionError(f"{what} is {value!r}, want an RFC 3339 UTC timestamp")
-    whole = (
-        datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S")
-        .replace(tzinfo=UTC)
-        .timestamp()
-    )
-    fraction = re.search(r"\.(\d+)Z$", value)
-    return whole + (float("0." + fraction.group(1)) if fraction else 0.0)
 
 
 def amount(value: str, what: str) -> None:

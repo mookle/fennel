@@ -125,3 +125,18 @@ def poll(
         if done(result) or time.monotonic() >= deadline:
             return result
         time.sleep(interval)
+
+
+class StartingWith:
+    """A source that gives FIRST, a message already taken off SOURCE, and then
+    reads SOURCE, so a wait counts a message a step took at once."""
+
+    def __init__(self, first: M, source: Source[M]):
+        self.name = source.name
+        self.pending: list[M] = [first]
+        self.source = source
+
+    def next(self, timeout: float) -> M | None:
+        if self.pending:
+            return self.pending.pop()
+        return self.source.next(timeout)

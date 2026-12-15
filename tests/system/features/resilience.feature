@@ -1,0 +1,65 @@
+Feature: Resilience
+  Each service starts and serves with no broker to reach, and resumes its
+  work after the broker closes its connections. order recovers from the loss
+  of its database, and product finishes its work on SIGTERM.
+
+  @016-outcome-10 @016-outcome-14
+  Scenario Outline: <service> starts and serves with no broker to reach, and keeps its broker password out of its log
+    Given product resolves SKUs
+    And a <service> container of the scenario's own with no broker to reach
+    Then the container replies <status> to <request>
+    And the container's log reports that it cannot connect to the broker, and does not hold its broker password
+
+    Examples: cart
+      | service | status | request |
+      | cart    | 201    | an add  |
+
+    @010-outcome-16 @010-outcome-19
+    Examples: order
+      | service | status | request          |
+      | order   | 200    | a health request |
+
+    @011-outcome-6 @011-outcome-10
+    Examples: product
+      | service | status | request      |
+      | product | 200    | a batch read |
+
+  @016-outcome-11 @016-outcome-14
+  Scenario Outline: <service> resumes its work after the broker closes its connections, without a restart
+    Given <service> is connected to the broker
+    When the broker closes <service>'s connections
+    Then <service> opens new connections to the broker, without a restart
+    And <work>
+    And <service>'s log reports the lost connection, and does not hold its broker password
+
+    @007-outcome-16
+    Examples: cart
+      | service | work                                                                |
+      | cart    | a checkout on cart replies 202 and publishes its purchase.submitted |
+
+    @010-outcome-17 @010-outcome-19
+    Examples: order
+      | service | work                                                                 |
+      | order   | order publishes an order.accepted for each shop of a new Purchase |
+
+    @011-outcome-7 @011-outcome-10
+    Examples: product
+      | service | work                              |
+      | product | product logs a new order.accepted |
+
+  @016-outcome-12 @008-outcome-8
+  Scenario: order reports the loss of its database, and recovers without a restart
+    Given an order container of the scenario's own, on a Postgres of the scenario's own
+    And the container replies 200 to a health request
+    When the scenario's Postgres stops
+    Then the container replies 503 to a health request
+    When the scenario's Postgres starts again
+    Then the container replies 200 to a health request
+    And the container has not restarted
+
+  @016-outcome-13 @011-outcome-9
+  Scenario: On SIGTERM, product exits 0 within 8 seconds, and every order.accepted it was sent is logged
+    Given a product container of the scenario's own, consuming product.order.accepted
+    When order.accepted messages are published to fennel.events, and the container gets SIGTERM straight after
+    Then the container exits 0 within 8 seconds of the signal
+    And the container or the run's product logs each of those order.accepted
