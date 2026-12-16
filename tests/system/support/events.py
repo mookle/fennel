@@ -83,3 +83,26 @@ class CheckoutAccepted:
 class Error:
     code: str
     message: str
+
+
+@dataclass(frozen=True)
+class Product:
+    id: str
+    shop_id: str
+
+
+@dataclass(frozen=True)
+class ProductPage:
+    items: list[Product]
+
+
+@dataclass(frozen=True)
+class ResolvedSku:
+    sku_id: str
+    available_quantity: int
+
+
+@dataclass(frozen=True)
+class SkuBatch:
+    items: list[ResolvedSku]
+    missing: list[str]

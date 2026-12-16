@@ -319,3 +319,34 @@ def checkout_works(context):
     )
     checkout_replied(context)
     one_submitted(context)
+
+
+# The demo flow (features/demo-flow.feature).
+
+
+@when(
+    "a client adds {quantity_a:d} of shop A's SKU and {quantity_b:d} of shop B's SKU "
+    "to a cart and checks it out"
+)
+def demo_flow(context, quantity_a, quantity_b):
+    # The quantity the client adds of the SKU of each shop.
+    context.added = {"A": quantity_a, "B": quantity_b}
+    cart_id = services.new_cart(settings.CART_URL)
+    for shop, quantity in context.added.items():
+        sku_id = services.shop_sku(shop)["sku_id"]
+        reply = services.add(settings.CART_URL, cart_id, sku_id, quantity)
+        checks.status(reply, 201)
+    record(context, "checkout", services.checkout(settings.CART_URL, cart_id))
+
+
+@then("its lines are the SKUs and quantities the client added, each with its shop")
+def lines_added(context):
+    got = sorted(
+        (line.sku_id, line.shop_id, line.quantity)
+        for line in purchase_data(context.submitted).lines
+    )
+    want = services.shop_lines(context.added)
+    if got != want:
+        raise AssertionError(
+            f"the lines' SKU ids, shop ids and quantities are {got}, want {want}"
+        )

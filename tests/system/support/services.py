@@ -20,6 +20,28 @@ def item_sku_id() -> str:
     return batch["items"][0]["sku_id"]
 
 
+# The demo feature's shops, by the place of their SKU in product's SkuBatch
+# example.
+SHOPS = {"A": 0, "B": 1}
+
+
+def shop_sku(shop: str) -> dict:
+    """The SKU of shop SHOP, A or B, as product's SkuBatch example gives it."""
+    batch = contracts.openapi_example("product.openapi.yaml", "SkuBatch")
+    return batch["items"][SHOPS[shop]]
+
+
+def shop_lines(quantities: dict[str, int]) -> list[tuple[str, str, int]]:
+    """The SKU id, the shop id and the quantity of the SKU of each shop in
+    QUANTITIES, which maps a shop, A or B, to a quantity. The ids come from
+    product's SkuBatch example. The lines are sorted."""
+    lines = []
+    for shop, quantity in quantities.items():
+        sku = shop_sku(shop)
+        lines.append((sku["sku_id"], sku["shop_id"], quantity))
+    return sorted(lines)
+
+
 PORTS = {
     "cart": settings.CART_PORT,
     "order": settings.ORDER_PORT,
@@ -50,11 +72,16 @@ def new_cart(base: str) -> str:
 
 def add_item(base: str, cart_id: str) -> http.Reply:
     """Adds ITEM_QUANTITY of the SKU item_sku_id() to the cart CART_ID."""
+    return add(base, cart_id, item_sku_id(), ITEM_QUANTITY)
+
+
+def add(base: str, cart_id: str, sku_id: str, quantity: int) -> http.Reply:
+    """Adds QUANTITY of the SKU SKU_ID to the cart CART_ID."""
     # The timeout covers the retries of cart's call to product, about 7 seconds.
     return http.call(
         "POST",
         f"{base}/v1/carts/{cart_id}/items",
-        body={"sku_id": item_sku_id(), "quantity": ITEM_QUANTITY},
+        body={"sku_id": sku_id, "quantity": quantity},
         timeout=30,
     )
 

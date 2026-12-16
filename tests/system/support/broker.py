@@ -17,6 +17,7 @@ from typing import Any
 import pika
 import requests
 
+from support.payload import decode_json
 from support.settings import (
     AMQP_HOST,
     AMQP_PORT,
@@ -225,3 +226,21 @@ def close_connection(name: str) -> None:
         raise AssertionError(
             f"closing the connection {name} gave status {reply.status}: {reply.text[:300]}"
         )
+
+
+@dataclass(frozen=True)
+class QueueCounts:
+    """What the management API counts on a queue."""
+
+    messages_ready: int
+    messages_unacknowledged: int
+
+
+def queue_counts(queue: str) -> QueueCounts:
+    """The ready and the unacknowledged messages the broker counts on QUEUE."""
+    reply = management("GET", f"/queues/%2F/{quote(queue)}")
+    if reply.status != 200:
+        raise AssertionError(
+            f"GET /queues/%2F/{queue} gave status {reply.status}: {reply.text[:300]}"
+        )
+    return decode_json(QueueCounts, reply.text)

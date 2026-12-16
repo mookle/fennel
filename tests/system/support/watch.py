@@ -127,6 +127,37 @@ def poll(
         time.sleep(interval)
 
 
+def hold(
+    probe: Callable[[], M],
+    done: Callable[[M], bool],
+    what: str,
+    timeout: float = EVENT_TIMEOUT,
+    window: float = SETTLE_WINDOW,
+    interval: float = 0.5,
+) -> M:
+    """Calls PROBE until DONE has held for every result throughout WINDOW
+    seconds, and returns the last result. A result for which DONE does not
+    hold starts the window again. It fails, naming WHAT and the last result,
+    when no window has begun by TIMEOUT seconds."""
+    deadline = time.monotonic() + timeout
+    since: float | None = None
+    while True:
+        result = probe()
+        now = time.monotonic()
+        if not done(result):
+            since = None
+        elif since is None:
+            since = now
+        if since is not None and now - since >= window:
+            return result
+        if since is None and now >= deadline:
+            raise AssertionError(
+                f"{what} did not hold for {window:g} seconds within {timeout:g} "
+                f"seconds; the last read gave {result!r}"
+            )
+        time.sleep(interval)
+
+
 class StartingWith:
     """A source that gives FIRST, a message already taken off SOURCE, and then
     reads SOURCE, so a wait counts a message a step took at once."""

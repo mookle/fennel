@@ -15,6 +15,15 @@ START_TIMEOUT = 60.0
 # How long a step that asserts exactly N events keeps reading after the Nth
 # arrives, so that one more would show.
 SETTLE_WINDOW = 3.0
+# How often the broker's management API refreshes the queue counts it
+# reports: RabbitMQ's default collect_statistics_interval, which
+# rabbitmq/rabbitmq.conf leaves unset.
+STATS_INTERVAL = 5.0
+# How long a step that reads the queue counts through the management API
+# waits for them to stay empty. It spans two refreshes, so at least one full
+# refresh falls inside it after the first empty read, and the counts it sees
+# at the end are not the sample it saw at the start.
+QUEUE_SETTLE_WINDOW = 2 * STATS_INTERVAL
 
 # The label every container a scenario starts with docker run carries, with
 # the run's project as its value, so run.sh removes any a scenario leaves.

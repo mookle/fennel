@@ -6,7 +6,7 @@ import json
 from behave import given, then, when
 
 from support import broker, checks, docker, messages, scenario, services, settings
-from support.events import Envelope, OrderAccepted, PurchaseSubmitted
+from support.events import CheckoutAccepted, Envelope, OrderAccepted, PurchaseSubmitted
 from support.payload import decode, decode_json
 from support.watch import expect_exactly, expect_none_before, poll, wait_for
 
@@ -124,6 +124,43 @@ def order_works(context):
         scenario.amqp(context), settings.EVENTS_EXCHANGE, "order.accepted"
     )
     one_per_shop(queue, publish_purchase(context))
+
+
+# The demo flow (features/demo-flow.feature).
+
+
+@then("exactly one order.accepted for each of the two shops carries that purchase_id")
+def accepted_per_added_shop(context):
+    reply = context.replies["checkout"]
+    checks.status(reply, 202)
+    purchase_id = reply.decode(CheckoutAccepted).purchase_id
+    shops = sorted(shop_id for _, shop_id, _ in services.shop_lines(context.added))
+    received = expect_exactly(
+        context.queues["order.accepted"],
+        carries(purchase_id),
+        len(shops),
+        "order.accepted with the purchase_id",
+    )
+    got = sorted(accepted_data(m).shop_id for m in received)
+    if got != shops:
+        raise AssertionError(
+            f"the order.accepted are for the shops {got}, want one for each of {shops}"
+        )
+    context.accepted = received
+
+
+@then("each carries the SKU ids and quantities the client added for its shop")
+def accepted_added_lines(context):
+    for message in context.accepted:
+        data = accepted_data(message)
+        got = sorted((line.sku_id, line.quantity) for line in data.lines)
+        want = [
+            (sku_id, quantity)
+            for sku_id, shop_id, quantity in services.shop_lines(context.added)
+            if shop_id == data.shop_id
+        ]
+        if got != want:
+            raise AssertionError(f"the lines of {data.shop_id} are {got}, want {want}")
 
 
 # Messages order cannot handle (Outcome 8 and 9).

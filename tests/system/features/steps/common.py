@@ -5,7 +5,7 @@ not hold."""
 from behave import given, then, when
 
 from support import broker, checks, docker, http, services, settings
-from support.watch import poll
+from support.watch import hold, poll
 
 # What each service logs when it cannot connect to the broker, and when it
 # loses its connection.
@@ -136,4 +136,27 @@ def run_log_clean(context, service):
         log,
         f"{service}'s log",
         control=LOST_CONNECTION,
+    )
+
+
+# The service queues whose consumers act on a Purchase: order's, which
+# publishes the order.accepted, and product's, which consumes it.
+FLOW_QUEUES = ("order.purchase.submitted", "product.order.accepted")
+
+
+@given("order and product have handled every message published before")
+def flow_caught_up(context):
+    # It publishes nothing, so the demo feature causes no work of its own.
+    # order acks a purchase.submitted before it publishes its order.accepted,
+    # so an empty queue alone does not show that its work has finished; the
+    # queues must stay empty for a window that spans the management API's
+    # refresh, or the whole window could read one stale sample.
+    hold(
+        lambda: {q: broker.queue_counts(q) for q in FLOW_QUEUES},
+        lambda counts: all(
+            (c.messages_ready, c.messages_unacknowledged) == (0, 0)
+            for c in counts.values()
+        ),
+        f"no ready and no unacknowledged message on {' and '.join(FLOW_QUEUES)}",
+        window=settings.QUEUE_SETTLE_WINDOW,
     )
