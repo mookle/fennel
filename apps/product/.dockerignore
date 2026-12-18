@@ -1,5 +1,5 @@
-# The build needs the Go sources and the migrations, and nothing that only
-# the tests read.
+# The build needs the Go sources, the migrations and the seeds, and nothing
+# that only the tests read.
 **/*_test.go
 **/testdata
 Dockerfile

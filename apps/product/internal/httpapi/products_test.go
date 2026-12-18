@@ -34,7 +34,7 @@ func get(t *testing.T, store productReader, target string) *httptest.ResponseRec
 	t.Helper()
 
 	rec := httptest.NewRecorder()
-	New(store).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	New(store, &fakeSkus{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 	return rec
 }
 
@@ -345,7 +345,7 @@ func TestListProductsHidesAStoreError(t *testing.T) {
 
 func TestListProductsAnswersGetOnly(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(&fakeProducts{}).ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v1/products", nil))
+	New(&fakeProducts{}, &fakeSkus{}).ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v1/products", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE status = %d, want 405", rec.Code)
 	}

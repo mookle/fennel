@@ -30,6 +30,11 @@ const (
 	// amqpURLEnv is the URL of the broker, with the credentials of the
 	// product user. The service consumes order.accepted there.
 	amqpURLEnv = "FENNEL_PRODUCT_AMQP_URL"
+
+	// seedEnv turns the demo catalogue on. It takes exactly true or false,
+	// and unset or empty means false, so a database holds the demo rows
+	// only when its environment asks for them.
+	seedEnv = "FENNEL_PRODUCT_SEED"
 )
 
 // config is everything the service reads from its environment. main reads
@@ -39,6 +44,7 @@ type config struct {
 	Addr    string
 	Callers []httpapi.Caller
 	AMQPURL string
+	Seed    bool
 }
 
 // loadConfig reads the configuration from environ, which takes the form of
@@ -56,6 +62,15 @@ func loadConfig(environ []string) (config, error) {
 			cfg.Addr = value
 		case key == amqpURLEnv:
 			cfg.AMQPURL = strings.TrimSpace(value)
+		case key == seedEnv:
+			switch value {
+			case "true":
+				cfg.Seed = true
+			case "false", "":
+				cfg.Seed = false
+			default:
+				errs = append(errs, fmt.Errorf("%s is %q, want true or false", seedEnv, value))
+			}
 		case strings.HasPrefix(key, callerTokenPrefix):
 			c, err := parseCaller(key, value, cfg.Callers)
 			if err != nil {

@@ -142,6 +142,8 @@ One tax type, no rates and no logic. Tax is out of scope. Do not model tax table
 - `POST /v1/skus`: create an SKU from a combination of options, with a required `code` and an initial `available_quantity`.
 - `GET /v1/labels` and `POST /v1/labels`: list the canonical labels, and create one with optional aliases.
 
+`GET /v1/skus:batchGet` reads all the requested SKUs in one query. `items` holds the SKUs that exist, and `missing` the ids that no SKU has, in no fixed order. An SKU resolves whatever the status of its product, for example `hidden`. An id requested more than once appears once, and an SKU with no `sku_stock` row has an `available_quantity` of 0. No attribute or option tables exist yet, so `options` is always an empty array.
+
 The contract holds nothing else. Deletion, option removal, later stock corrections and shipping-rule management have no endpoint in this build; seed data writes the `shipping_rules` rows directly.
 
 ## Event consumption
@@ -158,6 +160,8 @@ The contract holds nothing else. Deletion, option removal, later stock correctio
 `product` owns its own Postgres database. The suggested tables mirror the model above: `products`, `product_status_history`, `attributes`, `attribute_options`, `skus`, `sku_codes`, `sku_stock`, `sku_options`, `labels`, `label_aliases`, `product_labels`, `shipping_rules`, and `processed_events` for idempotency. Every entity id is a UUIDv7 that the service creates, on a `uuid` column with a `DEFAULT uuidv7()` for the seed data that writes `shipping_rules` directly (ADR-0024). `sku_codes` and `product_status_history` are the two exceptions, and each section above says why.
 
 Goose owns the migrations, which live in `apps/product/migrations/` as hand-written SQL. The binary embeds them and applies them before it serves. Compose runs the database (ADR-0033). `apps/product/README.md` covers running the service, the migrations and the tests.
+
+Demo data stays out of the migrations. It lives in `apps/product/seeds/` as goose migrations of its own, which the binary also embeds. When `FENNEL_PRODUCT_SEED` is `true`, `product` applies them after the schema migrations and before it serves. They keep a version table of their own, `goose_seed_version`, so each runs once for each database. A seed writes rows directly, so it sets `base_price`, the status history and the code allocations itself. `apps/product/README.md` lists what the seed holds.
 
 `sku_stock` is separate from `skus` on purpose. See "SKU stock" above for the reason.
 

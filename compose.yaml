@@ -40,6 +40,10 @@ services:
       # not wait for rabbitmq: it starts and serves without it, and connects
       # in the background.
       FENNEL_PRODUCT_AMQP_URL: amqp://product:product-password@rabbitmq:5672
+      # product seeds the demo catalogue after its migrations, once for each
+      # database: two shops, each with one active product and one SKU. The
+      # values come from the SkuBatch example in contracts/product.openapi.yaml.
+      FENNEL_PRODUCT_SEED: "true"
     ports:
       # Loopback only, as for the database.
       # The host port follows FENNEL_PRODUCT_HOST_PORT, as the top of the file says.

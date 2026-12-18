@@ -39,7 +39,9 @@ step docker compose config --quiet
   unformatted="$(gofmt -l .)"
   [ -z "$unformatted" ] || { echo "Not gofmt-formatted:"; echo "$unformatted"; exit 1; }
   step go vet ./...
-  step go test ./...
+  step docker compose up -d --wait product-db
+  product_db="$(docker compose port product-db 5432)"
+  step env FENNEL_PRODUCT_DSN="postgres://product:product@${product_db}/product" go test ./...
 )
 
 for spec in contracts/*.openapi.yaml; do

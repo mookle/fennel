@@ -17,9 +17,8 @@ CREATE TABLE products (
     -- The ISO 4217 register lives in Go (ADR-0030). This check only stops
     -- direct SQL writing something that is not a code at all.
     currency    TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
-    -- The lowest price among the product's SKUs (ADR-0027). Nothing
-    -- maintains it yet, because there are no SKUs, so whatever writes the
-    -- row sets it. It is NULL while the product has none.
+    -- The lowest price among the product's SKUs (ADR-0027). NULL while the
+    -- product has none.
     base_price  NUMERIC(15,4),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()

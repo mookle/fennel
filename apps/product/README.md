@@ -12,6 +12,7 @@ The service reads its configuration from the environment, once, at start. A chan
 - `FENNEL_PRODUCT_ADDR` is the listen address. It defaults to `:8080`.
 - `FENNEL_PRODUCT_TOKEN_<CALLER>` holds the bearer token of one caller, and the rest of the name names the caller in lowercase. Each caller holds a token of its own (ADR-0033), and the service needs at least one. The start log lists the callers it accepts, and never the tokens.
 - `FENNEL_PRODUCT_AMQP_URL` is the RabbitMQ URL, with the credentials of the `product` user, for example `amqp://product:product-password@rabbitmq:5672`. It is required, and the service refuses to start when it is unset, empty, only whitespace or not an AMQP URL. No log line holds its password.
+- `FENNEL_PRODUCT_SEED` turns the demo catalogue on (see "Demo catalogue" below). It takes exactly `true` or `false`, and unset or empty means `false`. The service refuses to start on any other value.
 
 `compose.yaml` sets a `dev` caller for calls by hand:
 
@@ -38,18 +39,37 @@ The binary embeds the migrations and applies them before it serves, so `docker c
 
 The migrations use pressly/goose. If `goose --version` does not print a v3 version, install it with `go install github.com/pressly/goose/v3/cmd/goose@latest`.
 
-The migrations hold schema only. No migration inserts rows, so a migrated database starts empty.
+The migrations hold schema only, and no migration inserts rows. The demo rows live in `seeds/`.
+
+## Demo catalogue
+
+`seeds/` holds the demo catalogue: two shops, each with one `active` product that carries one SKU. The values are those of the `SkuBatch` example in `contracts/product.openapi.yaml`, except that each SKU has a stock of 1000 and no options.
+
+| Shop | Product | SKU code | Price | SKU id |
+|---|---|---|---|---|
+| `shop_42` | A Pretty necklace | `APN0MTS` | 24.0000 GBP | `019df244-fa20-72b6-a1cf-300ff7354d1d` |
+| `shop_7` | Beeswax Wrap Set | `BWS0` | 12.5000 GBP | `019dfdbc-4f70-7952-bc65-165ee40433e7` |
+
+To turn the seed on, set `FENNEL_PRODUCT_SEED` to `true`, as `compose.yaml` does. The service then applies it after the migrations and before it serves. The `goose` command above applies the schema only.
+
+goose records each seed in its own version table, `goose_seed_version`, so a seed runs once for each database. A later start changes no row, so a changed stock quantity keeps its value, and an edit to an applied seed file does not reach that database. Setting the variable back to `false` removes nothing.
+
+To get a fresh database on the Compose stack, run these from the repository root. They delete everything in the `product` database, and leave the other services' data alone.
+
+1. Stop the service with `docker compose stop product`.
+2. Drop and create the database with `docker compose exec product-db psql -U product -d postgres -c 'DROP DATABASE product WITH (FORCE)' -c 'CREATE DATABASE product'`.
+3. Start the service with `docker compose up -d product`.
 
 ## Testing
 
-`go test ./...` passes without a database or a broker. The tests that need Postgres read `FENNEL_PRODUCT_DSN`, and they skip when it is unset.
+`go test ./...` passes without a database or a broker. The tests that need Postgres read `FENNEL_PRODUCT_DSN`, and they skip when it is unset. `scripts/check.sh` starts `product-db` and sets the variable, so those tests run there.
 
 To run the database tests:
 
 1. Start the database, as above. The tests migrate their own schema, so the second step there is optional.
 2. Run `FENNEL_PRODUCT_DSN=postgres://product:product@localhost:54321/product go test ./...`. If the tree publishes `product-db` on another port, replace `localhost:54321` in the same way.
 
-A package whose tests need Postgres follows this protocol:
+A package whose tests need Postgres follows this protocol. `cmd/product` differs in the first and third points. Its tests check what the service does to a database at start, so each test creates an empty schema of its own, runs the start-up code in it, and drops it, with no fixture.
 
 - `TestMain` creates a schema with a random name, runs the migrations into it, and loads the package's fixture from `testdata/`. It drops the schema when the run ends.
 - Every connection the tests use sets `search_path` to that schema, so a test run never reads or writes the tables a developer works against, and two runs never see each other's rows.

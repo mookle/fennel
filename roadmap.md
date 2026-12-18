@@ -36,9 +36,9 @@ Each facade serves or publishes fixed data, but the wiring between the services 
 
 ### Phase 2: script and CI cradle (day 2)
 
-13. Write the demo script that walks the flow against the stack. Read the Orders through `psql` until `order` serves a read.
+13. ~Write the demo script that walks the flow against the stack. Read the Orders through `psql` until `order` serves a read.~ Deprecated.
 14. Add an end-to-end test that asserts the target behaviour of the flow. Mark each check a facade cannot satisfy as pending.
-15. Add a GitHub Actions workflow that runs each service's tests and the end-to-end test against the Compose stack.
+15. ~Add a GitHub Actions workflow that runs each service's tests and the end-to-end test against the Compose stack.~ Deprecated.
 
 ### Phase 3: service build-out, one at a time (days 3 to 5)
 
@@ -82,3 +82,5 @@ Replace one facade at a time, and keep CI green throughout. When a build-out mak
 34. Replace the zero shipping cost with `POST /v1/shipping/quote`.
 35. Serve an order read, so the demo script needs no `psql`.
 36. Decide what maintains `products.base_price` once SKUs exist (ADR-0027).
+37. Give order its Order schema, and check the accepted Orders in it as well as through order.accepted.
+38. Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Rule 18 should say so.

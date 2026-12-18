@@ -7,7 +7,7 @@ Feature: The demo flow
     Given cart is connected to the broker
     And order and product have handled every message published before
 
-  @pending @017-outcome-1
+  @017-outcome-1 @018-outcome-11
   Scenario: The catalogue lists the product of each SKU the buyer will add
     When a client lists the catalogue
     Then the list replies 200 and holds the product of shop A's SKU and of shop B's SKU

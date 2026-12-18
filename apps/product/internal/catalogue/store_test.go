@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,11 @@ const (
 	beeswaxCandle = "0194f000-0004-7000-8000-000000000004"
 	silverCuff    = "0194f000-0005-7000-8000-000000000005"
 	slateCoaster  = "0194f000-0006-7000-8000-000000000006"
+
+	copperRingSku    = "0194f300-0001-7000-8000-000000000001"
+	oakSpoonSku      = "0194f300-0003-7000-8000-000000000003"
+	beeswaxCandleSku = "0194f300-0004-7000-8000-000000000004"
+	slateCoasterSku  = "0194f300-0006-7000-8000-000000000006"
 )
 
 // fixtureDB reads the fixture schema. TestMain opens it, and it stays nil
@@ -425,4 +431,140 @@ func find(t *testing.T, store *Store, f Filter, id string) Product {
 	}
 	t.Fatalf("%s is not on the page %v", id, ids(page.Products))
 	return Product{}
+}
+
+// resolve reads the SKUs of ids, and keys them by id. It fails the test if
+// an SKU comes back twice.
+func resolve(t *testing.T, store *Store, ids ...string) map[string]ResolvedSku {
+	t.Helper()
+
+	parsed := make([]uuid.UUID, len(ids))
+	for i, id := range ids {
+		parsed[i] = uuid.MustParse(id)
+	}
+	skus, err := store.ResolveSkus(t.Context(), parsed)
+	if err != nil {
+		t.Fatalf("ResolveSkus: %v", err)
+	}
+	out := make(map[string]ResolvedSku, len(skus))
+	for _, s := range skus {
+		id := s.SkuID.String()
+		if _, ok := out[id]; ok {
+			t.Fatalf("ResolveSkus returned %s twice", id)
+		}
+		out[id] = s
+	}
+	return out
+}
+
+// keys lists the ids of a resolved set, sorted.
+func keys(skus map[string]ResolvedSku) []string {
+	out := make([]string, 0, len(skus))
+	for id := range skus {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestResolveSkusReadsEveryField(t *testing.T) {
+	store := openStore(t)
+
+	got := resolve(t, store, oakSpoonSku)[oakSpoonSku]
+	want := ResolvedSku{
+		SkuID:             uuid.MustParse(oakSpoonSku),
+		ProductID:         uuid.MustParse(oakSpoon),
+		ShopID:            "shop-bramble",
+		SkuCode:           "OS-01",
+		Name:              "Oak spoon",
+		Description:       "A carved oak serving spoon.",
+		AvailableQuantity: 12,
+	}
+	// The price is compared on its own, because Money carries its own
+	// equality.
+	price := got.Price
+	got.Price = want.Price
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ResolveSkus gave %+v, want %+v", got, want)
+	}
+	if s := price.String(); s != "9.9500 EUR" {
+		t.Errorf("price = %q, want \"9.9500 EUR\", in the product's currency", s)
+	}
+}
+
+func TestResolveSkusLeavesOutTheIDsNoSkuHas(t *testing.T) {
+	store := openStore(t)
+
+	// The silver cuff's own id is a product id, not an SKU id.
+	got := resolve(t, store, copperRingSku, uuid.NewString(), silverCuff, oakSpoonSku)
+	if want := []string{copperRingSku, oakSpoonSku}; !slices.Equal(keys(got), want) {
+		t.Errorf("ResolveSkus gave %v, want %v", keys(got), want)
+	}
+}
+
+func TestResolveSkusReadsARepeatedIDOnce(t *testing.T) {
+	store := openStore(t)
+
+	// resolve fails the test on a second copy.
+	got := resolve(t, store, copperRingSku, copperRingSku, oakSpoonSku, copperRingSku)
+	if want := []string{copperRingSku, oakSpoonSku}; !slices.Equal(keys(got), want) {
+		t.Errorf("ResolveSkus gave %v, want %v", keys(got), want)
+	}
+}
+
+func TestResolveSkusReadsAnEmptyListAsNothing(t *testing.T) {
+	store := openStore(t)
+
+	if got := resolve(t, store); len(got) != 0 {
+		t.Errorf("ResolveSkus gave %v, want nothing", keys(got))
+	}
+}
+
+func TestResolveSkusIgnoresTheProductStatus(t *testing.T) {
+	// The beeswax candle is hidden, and its SKU still resolves.
+	store := openStore(t)
+
+	got, ok := resolve(t, store, beeswaxCandleSku)[beeswaxCandleSku]
+	if !ok {
+		t.Fatal("the SKU of a hidden product did not resolve")
+	}
+	if got.AvailableQuantity != 7 {
+		t.Errorf("available_quantity = %d, want 7", got.AvailableQuantity)
+	}
+}
+
+func TestResolveSkusReadsNoStockRowAsZero(t *testing.T) {
+	// The slate coaster's SKU has no sku_stock row. The control, the oak
+	// spoon's, has one with a quantity above zero, so a read that ignored
+	// the table would fail it.
+	store := openStore(t)
+
+	got := resolve(t, store, slateCoasterSku, oakSpoonSku)
+	coaster, ok := got[slateCoasterSku]
+	if !ok {
+		t.Fatal("the SKU with no stock row did not resolve")
+	}
+	if coaster.AvailableQuantity != 0 {
+		t.Errorf("available_quantity = %d, want 0", coaster.AvailableQuantity)
+	}
+	if q := got[oakSpoonSku].AvailableQuantity; q != 12 {
+		t.Errorf("the control's available_quantity = %d, want 12", q)
+	}
+}
+
+func TestResolveSkusResolvesAHundredIDs(t *testing.T) {
+	// The contract's largest batch, with every fixture SKU among 96 ids
+	// that name nothing.
+	store := openStore(t)
+
+	ids := []string{copperRingSku, oakSpoonSku, beeswaxCandleSku, slateCoasterSku}
+	for len(ids) < 100 {
+		ids = append(ids, uuid.NewString())
+	}
+	got := resolve(t, store, ids...)
+	want := []string{copperRingSku, oakSpoonSku, beeswaxCandleSku, slateCoasterSku}
+	slices.Sort(want)
+	if !slices.Equal(keys(got), want) {
+		t.Errorf("ResolveSkus gave %v, want %v", keys(got), want)
+	}
 }

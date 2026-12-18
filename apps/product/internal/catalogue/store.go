@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // Store reads the catalogue from Postgres.
@@ -195,4 +197,61 @@ func (s *Store) Products(ctx context.Context, f Filter) (Page, error) {
 		}
 	}
 	return Page{Products: products, Total: total}, nil
+}
+
+// skusQuery resolves every requested SKU in one pass, however many ids the
+// caller sends. = ANY matches each SKU once, so an id sent twice still reads
+// one row.
+//
+// The price takes the product's currency (ADR-0028, ADR-0032). The stock is
+// a LEFT JOIN, so an SKU with no sku_stock row still resolves, with nothing
+// available. The product's status plays no part: an SKU resolves whatever
+// the status of its product.
+const skusQuery = `
+SELECT s.id, s.product_id, p.shop_id, c.code, p.name, p.description,
+       (s.price, p.currency)::money_value,
+       COALESCE(st.available_quantity, 0)
+  FROM skus s
+  JOIN products p ON p.id = s.product_id
+  JOIN sku_codes c ON c.id = s.sku_code_id
+  LEFT JOIN sku_stock st ON st.sku_id = s.id
+ WHERE s.id = ANY($1::uuid[])`
+
+// ResolveSkus returns the SKUs among ids that exist, each once and in no
+// fixed order. An id that names no SKU has no entry, so the caller finds
+// the missing ids by what is not there. No SKU carries options yet, so
+// Options is empty on every one.
+func (s *Store) ResolveSkus(ctx context.Context, ids []uuid.UUID) ([]ResolvedSku, error) {
+	params := make([]string, len(ids))
+	for i, id := range ids {
+		params[i] = id.String()
+	}
+
+	rows, err := s.db.QueryContext(ctx, skusQuery, params)
+	if err != nil {
+		return nil, fmt.Errorf("catalogue: query skus: %w", err)
+	}
+	defer rows.Close()
+
+	skus := make([]ResolvedSku, 0, len(ids))
+	for rows.Next() {
+		var r ResolvedSku
+		if err := rows.Scan(
+			&r.SkuID,
+			&r.ProductID,
+			&r.ShopID,
+			&r.SkuCode,
+			&r.Name,
+			&r.Description,
+			&r.Price,
+			&r.AvailableQuantity,
+		); err != nil {
+			return nil, fmt.Errorf("catalogue: scan sku: %w", err)
+		}
+		skus = append(skus, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("catalogue: read skus: %w", err)
+	}
+	return skus, nil
 }

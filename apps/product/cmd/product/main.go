@@ -2,10 +2,11 @@
 // order.accepted events from RabbitMQ.
 //
 // It reads its configuration from the environment, migrates its own
-// database, and serves until SIGINT or SIGTERM. It connects to the broker in
-// the background, so it serves while the broker is down. On a signal it stops
-// taking messages, finishes the one in hand, and drains the requests in
-// flight before it exits.
+// database, seeds it when FENNEL_PRODUCT_SEED is true, and serves until
+// SIGINT or SIGTERM. It connects to the broker in the background, so it
+// serves while the broker is down. On a signal it stops taking messages,
+// finishes the one in hand, and drains the requests in flight before it
+// exits.
 package main
 
 import (
@@ -27,11 +28,13 @@ import (
 	"github.com/mookle/fennel/apps/product/internal/consumer"
 	"github.com/mookle/fennel/apps/product/internal/httpapi"
 	"github.com/mookle/fennel/apps/product/migrations"
+	"github.com/mookle/fennel/apps/product/seeds"
 )
 
 const (
-	// startupTimeout bounds the database ping and the migrations, so a
-	// database that never answers fails the start rather than hanging it.
+	// startupTimeout bounds the database ping, the migrations and the seed,
+	// so a database that never answers fails the start rather than hanging
+	// it.
 	startupTimeout = 30 * time.Second
 
 	// shutdownTimeout bounds the drain and the stop of the consumer, which
@@ -64,13 +67,14 @@ func run() error {
 	}
 	defer db.Close()
 
-	if err := migrate(ctx, db); err != nil {
+	if err := prepare(ctx, db, cfg.Seed); err != nil {
 		return err
 	}
 
+	store := catalogue.NewStore(db)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           httpapi.RequireBearer(cfg.Callers, httpapi.New(catalogue.NewStore(db))),
+		Handler:           httpapi.RequireBearer(cfg.Callers, httpapi.New(store, store)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -129,10 +133,10 @@ func run() error {
 	return nil
 }
 
-// migrate brings the schema up to date before the server takes a request.
-// The binary embeds the migrations, so a fresh volume needs nothing beyond
-// `docker compose up` (ADR-0033).
-func migrate(ctx context.Context, db *sql.DB) error {
+// prepare brings the schema up to date before the server takes a request,
+// and then applies the seeds when seed is true. The binary embeds both, so a
+// fresh volume needs nothing beyond `docker compose up` (ADR-0033).
+func prepare(ctx context.Context, db *sql.DB, seed bool) error {
 	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
 
@@ -140,16 +144,36 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("reach database: %w", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+	schema, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
 	if err != nil {
 		return fmt.Errorf("load migrations: %w", err)
 	}
+	if err := up(ctx, schema, "migrate", "product: migrated"); err != nil {
+		return err
+	}
+	if !seed {
+		return nil
+	}
+
+	// The seeds keep their own version table, so goose applies each one
+	// once for each database, and a later start changes nothing.
+	seeder, err := goose.NewProvider(goose.DialectPostgres, db, seeds.FS,
+		goose.WithTableName(seeds.SeedVersionTable))
+	if err != nil {
+		return fmt.Errorf("load seeds: %w", err)
+	}
+	return up(ctx, seeder, "seed", "product: seeded")
+}
+
+// up applies what provider has not yet applied, and logs each one it
+// applies with msg.
+func up(ctx context.Context, provider *goose.Provider, step, msg string) error {
 	results, err := provider.Up(ctx)
 	if err != nil {
-		return fmt.Errorf("migrate: %w", err)
+		return fmt.Errorf("%s: %w", step, err)
 	}
 	for _, r := range results {
-		slog.Info("product: migrated", "version", r.Source.Version, "path", r.Source.Path)
+		slog.Info(msg, "version", r.Source.Version, "path", r.Source.Path)
 	}
 	return nil
 }

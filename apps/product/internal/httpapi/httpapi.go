@@ -13,11 +13,11 @@ import (
 )
 
 // New routes the contract's paths. The contract's server URL ends in /v1, so
-// every route carries that prefix.
-func New(products productReader) http.Handler {
+// every route carries that prefix. catalogue.Store serves as both readers.
+func New(products productReader, skus skuResolver) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /v1/products", listProducts{store: products})
-	mux.Handle("GET /v1/skus:batchGet", newBatchGetSkus())
+	mux.Handle("GET /v1/skus:batchGet", batchGetSkus{store: skus})
 	return mux
 }
 

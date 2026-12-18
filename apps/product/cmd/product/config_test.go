@@ -143,3 +143,48 @@ func TestLoadConfigRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigReadsTheSeedSwitch(t *testing.T) {
+	const dsn = "FENNEL_PRODUCT_DSN=postgres://product@db/product"
+	const token = "FENNEL_PRODUCT_TOKEN_CART=cart-token"
+
+	cases := []struct {
+		name string
+		seed []string
+		want bool
+	}{
+		{"unset", nil, false},
+		{"empty", []string{"FENNEL_PRODUCT_SEED="}, false},
+		{"false", []string{"FENNEL_PRODUCT_SEED=false"}, false},
+		{"true", []string{"FENNEL_PRODUCT_SEED=true"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := loadConfig(append([]string{dsn, token, amqpURL}, c.seed...))
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			if cfg.Seed != c.want {
+				t.Errorf("Seed = %v, want %v", cfg.Seed, c.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfigRejectsAnyOtherSeedValue(t *testing.T) {
+	const dsn = "FENNEL_PRODUCT_DSN=postgres://product@db/product"
+	const token = "FENNEL_PRODUCT_TOKEN_CART=cart-token"
+
+	// The variable takes exactly true or false.
+	for _, value := range []string{"TRUE", "True", "1", "yes", "on", " true", "true ", "false\t", "0"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := loadConfig([]string{dsn, token, amqpURL, "FENNEL_PRODUCT_SEED=" + value})
+			if err == nil {
+				t.Fatal("loadConfig succeeded, want an error")
+			}
+			if !strings.Contains(err.Error(), "FENNEL_PRODUCT_SEED") {
+				t.Errorf("error %q does not name FENNEL_PRODUCT_SEED", err)
+			}
+		})
+	}
+}

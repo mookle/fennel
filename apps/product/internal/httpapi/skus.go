@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,76 +11,70 @@ import (
 	"github.com/mookle/fennel/apps/product/internal/money"
 )
 
+// skuResolver is the part of catalogue.Store that GET /v1/skus:batchGet
+// needs. It returns the SKUs among ids that exist, each once.
+type skuResolver interface {
+	ResolveSkus(ctx context.Context, ids []uuid.UUID) ([]catalogue.ResolvedSku, error)
+}
+
 // maxBatchSkuIDs is the contract's bound on sku_ids. It counts the values
 // sent, so a repeated id takes a slot each time it appears.
 const maxBatchSkuIDs = 100
 
-// batchGetSkus serves GET /v1/skus:batchGet as a facade. It validates the ids
-// and then answers with a fixed batch, whatever ids it was given.
+// batchGetSkus serves GET /v1/skus:batchGet.
 type batchGetSkus struct {
-	items   []catalogue.ResolvedSku
-	missing []uuid.UUID
-}
-
-// newBatchGetSkus returns the facade with the batch of the contract's
-// SkuBatch example. The service cannot read the contract at run time, so the
-// values are copied here.
-func newBatchGetSkus() batchGetSkus {
-	return batchGetSkus{
-		items: []catalogue.ResolvedSku{
-			{
-				SkuID:             uuid.MustParse("019df244-fa20-72b6-a1cf-300ff7354d1d"),
-				ProductID:         uuid.MustParse("019df242-3b00-7b38-a574-35b288b2eef2"),
-				ShopID:            "shop_42",
-				SkuCode:           "APN0MTS",
-				Name:              "A Pretty necklace",
-				Description:       "Hand-made silver pendant on a fine chain.",
-				Price:             fixedMoney("24", "GBP"),
-				AvailableQuantity: 3,
-				Options:           []catalogue.ResolvedOption{{Attribute: "Material", Value: "Silver"}},
-			},
-			{
-				SkuID:             uuid.MustParse("019dfdbc-4f70-7952-bc65-165ee40433e7"),
-				ProductID:         uuid.MustParse("019dfdbc-4f70-7746-b01b-05c48c3c3156"),
-				ShopID:            "shop_7",
-				SkuCode:           "BWS0",
-				Name:              "Beeswax Wrap Set",
-				Price:             fixedMoney("12.5", "GBP"),
-				AvailableQuantity: 0,
-			},
-		},
-		missing: []uuid.UUID{uuid.MustParse("019dfdbc-4f70-75fd-9edf-f8c045786f4a")},
-	}
-}
-
-// fixedMoney builds a Money from literals, and panics if they do not parse.
-func fixedMoney(amount, currency string) money.Money {
-	a, err := money.ParseAmount(amount)
-	if err != nil {
-		panic(err)
-	}
-	c, err := money.ParseCurrency(currency)
-	if err != nil {
-		panic(err)
-	}
-	return money.Money{Amount: a, Currency: c}
+	store skuResolver
 }
 
 func (h batchGetSkus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if _, details := parseSkuIDs(r.URL.Query()); len(details) > 0 {
+	ids, details := parseSkuIDs(r.URL.Query())
+	if len(details) > 0 {
 		writeError(w, r, http.StatusBadRequest, codeInvalidRequest,
 			"the query parameters are invalid", details...)
 		return
 	}
 
-	body := skuBatchJSON{
-		Items:   make([]resolvedSkuJSON, 0, len(h.items)),
-		Missing: h.missing,
+	// An id sent more than once is asked for, and answered, once.
+	ids = distinct(ids)
+	skus, err := h.store.ResolveSkus(r.Context(), ids)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
 	}
-	for _, s := range h.items {
+
+	// Both arrays go out empty rather than null when they hold nothing.
+	body := skuBatchJSON{
+		Items:   make([]resolvedSkuJSON, 0, len(skus)),
+		Missing: make([]uuid.UUID, 0),
+	}
+	found := make(map[uuid.UUID]bool, len(skus))
+	for _, s := range skus {
+		if found[s.SkuID] {
+			continue
+		}
+		found[s.SkuID] = true
 		body.Items = append(body.Items, toResolvedSkuJSON(s))
 	}
+	for _, id := range ids {
+		if !found[id] {
+			body.Missing = append(body.Missing, id)
+		}
+	}
 	writeJSON(w, r, http.StatusOK, body)
+}
+
+// distinct returns ids with each repeat after the first removed, in the
+// order the ids first appear.
+func distinct(ids []uuid.UUID) []uuid.UUID {
+	seen := make(map[uuid.UUID]bool, len(ids))
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // parseSkuIDs reads the repeated sku_ids parameter, and names every reason it
