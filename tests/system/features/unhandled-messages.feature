@@ -13,6 +13,12 @@ Feature: Unhandled messages
       | order   | a message of another type                         | purchase.submitted | order.purchase.submitted.dead-letter |
       | product | an order.accepted with no order_id or purchase_id | order.accepted     | product.order.accepted.dead-letter   |
 
+    @021-outcome-14
+    Examples: a purchase.submitted that is not valid
+      | service | message                                        | routing key        | dead-letter queue                    |
+      | order   | a purchase.submitted with no lines             | purchase.submitted | order.purchase.submitted.dead-letter |
+      | order   | a purchase.submitted whose line has no shop_id | purchase.submitted | order.purchase.submitted.dead-letter |
+
   @016-outcome-8
   Scenario: order publishes no order.accepted for a message of another type
     Given a test queue bound to fennel.events with routing key order.accepted
@@ -24,3 +30,14 @@ Feature: Unhandled messages
     Given a test queue that refuses every message, bound to fennel.events with routing key order.accepted
     When a valid purchase.submitted is published to fennel.events
     Then the purchase.submitted reaches order.purchase.submitted.dead-letter at its delivery limit
+
+  @021-outcome-14
+  Scenario Outline: order publishes no order.accepted for <message>
+    Given a test queue bound to fennel.events with routing key order.accepted
+    When <message> is published to fennel.events with routing key purchase.submitted
+    Then no order.accepted carries its purchase_id, before the order.accepted of a valid purchase.submitted published after it
+
+    Examples:
+      | message                                        |
+      | a purchase.submitted with no lines             |
+      | a purchase.submitted whose line has no shop_id |

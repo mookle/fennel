@@ -2,11 +2,24 @@
 
 The Order service, in Elixir, with Bandit and Plug for HTTP, Ecto on its own Postgres, and Broadway on RabbitMQ. `docs/services/order.md` holds the design. Run every command below from `apps/order/` unless a step says otherwise.
 
-At this stage the service has no tables and does no domain work. It consumes `purchase.submitted` from the queue `order.purchase.submitted`, and for each valid message publishes two fixed `order.accepted` messages to `fennel.events`, one for each shop of the fixed Purchase that `cart` publishes. Each copies the `data.purchase_id` of the message it consumed. The timestamps `occurred_at` and `data.accepted_at` give the time of the publish, and every other field is the same on every publish, including the envelope `id` and `data.order_id`. `contracts/events.md` defines both events.
+The service consumes `purchase.submitted` from the queue `order.purchase.submitted`. For each valid message it creates one Order per shop of the Purchase, runs the acceptance policy on each, and publishes one `order.accepted` to `fennel.events` for each accepted Order. `contracts/events.md` defines both events, and holds the procedure step by step.
 
-- `order` acks a message once the broker has confirmed both `order.accepted` messages. When a publish fails, is nacked, or gets no confirm within 5 seconds, it returns the message to the queue with a requeue. While it has no connection to publish on, it waits up to 5 seconds for one first. A message whose publish keeps failing reaches the delivery limit and is dead-lettered (`contracts/events.md`).
-- A message that is not a JSON envelope with `type` `purchase.submitted` and a string `data.purchase_id` is logged at warning level with the reason and up to the first 200 bytes of its body, publishes nothing, and is rejected without requeue, so the broker dead-letters it to `order.purchase.submitted.dead-letter`.
-- `order` logs each message it consumes at info level, with the envelope `id`, `type` and `data.purchase_id`.
+- In one transaction, `order` records the `purchase_id` in `processed_events`, and creates each Order with its OrderSku snapshots and a `placed` status. Either every row commits or none does. If `processed_events` holds the `purchase_id` already, the message is a redelivery, and the transaction stores nothing, whatever the message holds.
+- The acceptance policy then runs on each Order of the Purchase that is still `placed`, each in a transaction of its own. In this build it accepts every Order. `Order.Transition` holds the only changes an Order's status can take: from `placed` to `accepted`, `rejected` or `cancelled`.
+- `order` publishes one `order.accepted` for each Order of the Purchase that is `accepted`, built from the stored rows. Its `data.accepted_at` and its `occurred_at` both give the time stored on the Order's `accepted` row, and only its envelope `id` is new on each publish.
+- A redelivery publishes the `order.accepted` of the Purchase's accepted Orders again, with the same `data`, after accepting any Order a crash left `placed`. If it did not, an `order.accepted` whose publish failed after the commit would be lost for good, because the requeued message would meet the dedupe. `product` dedupes `order.accepted` on `order_id`, so the second publish is safe.
+- `order` acks a message once the broker has confirmed every `order.accepted` of it, and at once when the policy accepts no Order. When a write fails, or a publish fails, is nacked, or gets no confirm within 5 seconds, it returns the message to the queue with a requeue, and the rows stored so far stay. While it has no connection to publish on, it waits up to 5 seconds for one first. A message that keeps failing reaches the delivery limit and is dead-lettered (`contracts/events.md`).
+- A message that is not valid is logged at warning level with the reason and up to the first 200 bytes of its body. `order` stores and publishes nothing for it, and rejects it without requeue, so the broker dead-letters it to `order.purchase.submitted.dead-letter`. The reason names the first check that fails.
+- `order` logs each valid message it consumes at info level, with the envelope `id`, `type` and `data.purchase_id`.
+
+A message is valid when all of these hold:
+
+- It is a JSON envelope with `type` `purchase.submitted` and an object `data`.
+- `data` satisfies the `purchase.submitted` data schema in `contracts/events.md`: every required field is present and of its type, `lines` holds at least one entry, and each `quantity` is an integer of at least 1. An optional field may be absent, but not null. Unknown keys are ignored.
+- `purchase_id` and each `sku_id`, in `lines` and in `shipping.lines`, is a lowercase UUID. `user_id` and `shop_id` may be any string.
+- `unit_price`, `shipping.total` and each shipping `cost` is an unsigned decimal string with exactly four places that fits `NUMERIC(15,4)`.
+- `currency` and `shipping.currency` are three capital letters, and each line's `currency` is `shipping.currency`, since an OrderSku holds one currency for its price and its shipping cost.
+- No `sku_id` appears twice in `lines`, and `shipping.lines` holds exactly one entry for each `sku_id` of `lines`, and no other.
 
 `order` declares and binds nothing on the broker. The broker loads the exchanges and queues from `rabbitmq/definitions.json` (ADR-0034).
 
@@ -24,7 +37,7 @@ The release refuses to start if `FENNEL_ORDER_DSN` or `FENNEL_ORDER_AMQP_URL` is
 
 `order` starts without the broker. Compose does not make it wait for `rabbitmq`, and `/healthz` does not depend on the broker. The service connects in the background on two connections, one to consume and one to publish, which the management UI lists as `order consumer` and `order publisher`. After a lost connection it connects again without a restart. Each connection logs its loss once and, in a run of failed attempts, only the first, so a broker that stays down does not flood the log. `order` also logs each failed publish once. These lines are at warning level and give the reason. No log line holds the password.
 
-At start, the release runs every pending migration in `priv/repo/migrations` before it takes a request. The release picks up a new migration file there with no other change. The directory holds no migrations yet, so a start creates only the `schema_migrations` table. If the database does not answer at start, the release exits non-zero with an error that says it cannot reach the database.
+At start, the release runs every pending migration in `priv/repo/migrations` before it takes a request. The release picks up a new migration file there with no other change. The migrations create the tables `orders`, `order_skus`, `order_status_history` and `processed_events`, and each says in a comment what its table holds. If the database does not answer at start, the release exits non-zero with an error that says it cannot reach the database.
 
 `GET /healthz` reports whether the service can reach its database. It takes no token:
 
@@ -48,7 +61,7 @@ If the `order` container holds port 4001, set `FENNEL_ORDER_PORT` to another por
 
 ## Testing
 
-`mix test` needs `order-db`, which Compose publishes on `127.0.0.1:54322`. The host port follows `FENNEL_ORDER_DB_HOST_PORT`, as the service's port follows its own variable. A test runs a query through `Order.Repo`, and it fails when the database is not reachable.
+`mix test` needs `order-db`, which Compose publishes on `127.0.0.1:54322`. The host port follows `FENNEL_ORDER_DB_HOST_PORT`, as the service's port follows its own variable. The run fails at once when the database is not reachable.
 
 `mix test` reads the database URL from `FENNEL_ORDER_TEST_DSN`. Unset, the URL is `postgres://order:order@127.0.0.1:54322/order`, which reaches the `order-db` of a tree with the default ports. An empty value does not fall back to that URL. A worktree publishes `order-db` on a port Docker picks, so there the variable must name that port.
 
@@ -59,4 +72,4 @@ If the `order` container holds port 4001, set `FENNEL_ORDER_PORT` to another por
 
 `mix test` cannot reach the broker, since Compose does not publish port 5672 on the host. The tests run the consumer on `Broadway.DummyProducer`, and put stand-ins for the broker behind the publisher and the consumer's connection, so no test needs `FENNEL_ORDER_AMQP_URL`. `tests/system/features/order-acceptance.feature` proves delivery through the running stack.
 
-The tests call the router directly and start no listener, so they run while the container holds port 4001. Each test that reaches the database runs in an Ecto SQL sandbox transaction, which rolls back, so a test leaves no rows behind. The test run does not migrate the database, so a test sees only the tables that the database already holds.
+The tests call the router directly and start no listener, so they run while the container holds port 4001. Before the tests, `test/test_helper.exs` runs every pending migration on the database, and the run stops with the reason if the database does not answer. Each test that reaches the database runs in an Ecto SQL sandbox transaction, which rolls back, so a test leaves no rows behind. The tests build each `purchase.submitted` from the example in `contracts/events.md`, and validate each `order.accepted` they publish against its data schema there.

@@ -2,10 +2,15 @@ import Config
 
 config :order, ecto_repos: [Order.Repo]
 
+# Postgrex encodes and decodes jsonb, the delivery address of an Order, with
+# Elixir's own JSON module rather than a library the release would gain.
+# Postgrex reads this when it compiles.
+config :postgrex, :json_library, JSON
+
 # The tests call the router directly, so the test run starts no listener and
-# never contends for the port with a running container. The test run does not
-# migrate at start either, so it starts while order-db is down and the test of
-# the repo fails, rather than the whole run.
+# never contends for the port with a running container. The application does
+# not migrate at start in the test run; test/test_helper.exs runs the
+# migrations before the tests instead.
 config :order,
   server: config_env() != :test,
   migrate: config_env() != :test

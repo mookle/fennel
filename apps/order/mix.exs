@@ -34,6 +34,8 @@ defmodule Order.MixProject do
       {:broadway, "~> 1.3"},
       {:broadway_rabbitmq, "~> 0.8.2"},
       {:amqp, "~> 4.3"},
+      # Generates the UUIDv7 of each Order, status row and envelope (ADR-0024).
+      {:uuidv7, "~> 1.0"},
       # The tests validate the event data against contracts/events.md.
       {:jsv, "~> 0.28.2", only: :test}
     ]

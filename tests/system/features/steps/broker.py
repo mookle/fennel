@@ -25,6 +25,18 @@ def another_type() -> tuple[str, str | None]:
     return json.dumps(message), message["data"]["purchase_id"]
 
 
+def no_lines() -> tuple[str, str | None]:
+    message = messages.purchase_submitted()
+    del message["data"]["lines"]
+    return json.dumps(message), message["data"]["purchase_id"]
+
+
+def line_without_shop() -> tuple[str, str | None]:
+    message = messages.purchase_submitted()
+    del message["data"]["lines"][0]["shop_id"]
+    return json.dumps(message), message["data"]["purchase_id"]
+
+
 def no_ids() -> tuple[str, str | None]:
     message = messages.order_accepted()
     del message["data"]["order_id"]
@@ -37,6 +49,8 @@ def no_ids() -> tuple[str, str | None]:
 UNHANDLED = {
     "a message that is not JSON": not_json,
     "a message of another type": another_type,
+    "a purchase.submitted with no lines": no_lines,
+    "a purchase.submitted whose line has no shop_id": line_without_shop,
     "an order.accepted with no order_id or purchase_id": no_ids,
 }
 

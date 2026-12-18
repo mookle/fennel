@@ -20,7 +20,7 @@ Feature: The demo flow
     And exactly one purchase.submitted with that purchase_id reaches the test queue
     And its lines are the SKUs and quantities the client added, each with its shop
 
-  @pending @017-outcome-3
+  @017-outcome-3
   Scenario: Each shop accepts one Order holding its own lines
     Given a test queue bound to fennel.events with routing key order.accepted
     When a client adds 2 of shop A's SKU and 3 of shop B's SKU to a cart and checks it out

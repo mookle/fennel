@@ -28,6 +28,24 @@ def purchase_submitted() -> dict[str, Any]:
     return message
 
 
+def purchase_submitted_with_other_lines(purchase_id: str) -> dict[str, Any]:
+    """The purchase.submitted example, with a new envelope id, PURCHASE_ID as
+    its purchase_id, and lines other than the example's: each quantity is one
+    more, and a line of a shop the example lacks, with an SKU of its own and
+    its shipping entry, follows them."""
+    message = purchase_submitted()
+    data = message["data"]
+    data["purchase_id"] = purchase_id
+    for line in data["lines"]:
+        line["quantity"] += 1
+    extra = copy.deepcopy(data["lines"][0])
+    extra["sku_id"] = new_id()
+    extra["shop_id"] = "shop_other"
+    data["lines"].append(extra)
+    data["shipping"]["lines"].append({"sku_id": extra["sku_id"], "cost": "0.0000"})
+    return message
+
+
 def order_accepted() -> dict[str, Any]:
     """The order.accepted example, with a new envelope id, order_id and
     purchase_id."""

@@ -14,7 +14,7 @@ Every event goes to one durable `topic` exchange, `fennel.events`, with the even
 ## Delivery semantics
 
 - **At-least-once.** A producer must not lose an event on crash. Use publisher confirms and durable queues (RabbitMQ quorum queues). The checkout procedure gates its success response on the confirm for the `purchase.submitted` publish.
-- **Idempotent consumers.** `order` dedupes `purchase.submitted` on `purchase_id`. `product` dedupes `order.accepted` on `order_id`. Both persist the processed identifiers and ignore the repeats. The shop split and the stock decrement must both be safe to receive twice.
+- **Idempotent consumers.** `order` dedupes `purchase.submitted` on `purchase_id`. `product` dedupes `order.accepted` on `order_id`. Both persist the processed identifiers. `product` ignores a repeat. `order` creates nothing for a repeated Purchase, and publishes the `order.accepted` of its accepted Orders again rather than ignore it. Otherwise an `order.accepted` whose publish failed after its Orders were stored would be lost for good, because the requeued Purchase would meet the dedupe. `product`'s dedupe makes the second publish safe. The shop split and the stock decrement must both be safe to receive twice.
 - **Dead-lettering.** Each service queue has its own dead-letter queue, named `<queue>.dead-letter`, and fed through the direct exchange `fennel.dead-letter` with the service queue's name as the routing key. A consumer rejects a message it cannot handle, such as a malformed one, without requeue, so the broker dead-letters it rather than dropping it. A message delivered more than 20 times is dead-lettered as well. Dead-lettering is at-least-once, so a message is not lost on its way to the dead-letter queue. Nothing consumes the dead-letter queues; an operator inspects them in the management UI.
 - **Ordering** is not required. Each event is self-contained. `order.accepted` for an order can only follow the `purchase.submitted` that created that order.
 
@@ -174,9 +174,11 @@ One complete message, with lines from two shops.
 
 #### Consumer behaviour (`order`)
 
-1. Look up `purchase_id` in `processed_events`. If it is present, ack and stop.
-2. Group `lines` by `shop_id`. In one transaction, for each group: mint an `order_id`, then create the `Order` with status `placed`, its `purchase_id`, its `OrderSku` snapshots and its address. Record `purchase_id` in `processed_events` once for the whole message.
-3. Ack, then run the acceptance policy for each new order (ADR-0016).
+1. Check the message: a JSON envelope with `type` `purchase.submitted`, and `data` that satisfies the schema above and the checks in `apps/order/README.md`. Reject a message that fails without requeue, so the broker dead-letters it.
+2. In one transaction, record `purchase_id` in `processed_events`. If the row is there already, the Purchase is a repeat: store nothing, and go to step 3. Otherwise group `lines` by `shop_id`, and for each group generate an `order_id` and create the `Order` with its `purchase_id`, its `OrderSku` snapshots, its address and a `placed` status. Either every row commits or none does.
+3. Run the acceptance policy on each Order of the Purchase that is still `placed`, each in a transaction of its own (ADR-0016). This accepts the Orders a crash left `placed` as well.
+4. Publish one `order.accepted` for each Order of the Purchase that is `accepted`, a repeat's included, built from the stored rows.
+5. Ack once the broker confirms every publish. When a write or a publish fails, reject the message with a requeue, so the broker delivers it again.
 
 ### `order.accepted`
 

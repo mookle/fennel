@@ -3,13 +3,15 @@ defmodule Order.AcceptedTest do
 
   @moduletag :capture_log
 
-  alias Order.FakeBroker
+  import Order.Purchases
+
+  alias Order.{Acceptance, FakeBroker, Orders}
 
   @uuidv7 ~r/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-  @rfc3339_utc ~r/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
-  @purchase_id "019e8a3c-7f14-7b92-8d05-6c1a9e3f2b57"
 
   setup do
+    :ok = Ecto.Adapters.SQL.Sandbox.checkout(Order.Repo)
+
     control = FakeBroker.start()
     name = :"publisher_#{System.unique_integer([:positive])}"
 
@@ -31,10 +33,18 @@ defmodule Order.AcceptedTest do
     end
   end
 
-  # Publishes for @purchase_id, and returns the messages the fake received, in
-  # the order it received them.
-  defp published(publisher) do
-    assert :ok = Order.Accepted.publish(publisher, @purchase_id)
+  # Creates the Orders of `data` and runs `policy` on them, and returns the
+  # purchase_id.
+  defp accepted(data \\ data(), policy \\ &Acceptance.policy/1) do
+    {:ok, :created} = Orders.create(purchase!(data))
+    :ok = Acceptance.run(data["purchase_id"], policy)
+    data["purchase_id"]
+  end
+
+  # Publishes for `purchase_id`, and returns the messages the fake received,
+  # in the order it received them.
+  defp published(publisher, purchase_id) do
+    assert :ok = Order.Accepted.publish(publisher, purchase_id)
     collect([])
   end
 
@@ -45,7 +55,6 @@ defmodule Order.AcceptedTest do
           %{
             exchange: exchange,
             routing_key: routing_key,
-            payload: payload,
             properties: properties,
             envelope: JSON.decode!(payload)
           }
@@ -58,129 +67,155 @@ defmodule Order.AcceptedTest do
 
   defp by_shop(messages), do: Map.new(messages, &{&1.envelope["data"]["shop_id"], &1})
 
-  test "publishes exactly two messages, then waits 5 seconds at most for the confirm of both",
-       %{publisher: publisher} do
-    messages = published(publisher)
+  describe "line 7: for each accepted Order" do
+    test "publishes exactly one message, in one request that waits 5 seconds at most for the confirm",
+         %{publisher: publisher} do
+      purchase_id = accepted(data() |> add_line("shop_9", 3))
+      messages = published(publisher, purchase_id)
 
-    assert length(messages) == 2
-    assert_received {:fake_wait, 5_000, _pid}
-    refute_received {:fake_wait, _, _}
-  end
+      assert messages |> Enum.map(& &1.envelope["data"]["shop_id"]) |> Enum.sort() ==
+               ["shop_42", "shop_7", "shop_9"]
 
-  test "line 3: one message is for shop_42 and the other for shop_7", %{publisher: publisher} do
-    shops = publisher |> published() |> Enum.map(& &1.envelope["data"]["shop_id"])
-
-    assert Enum.sort(shops) == ["shop_42", "shop_7"]
-  end
-
-  test "line 4: each copies the purchase_id it is given", %{publisher: publisher} do
-    for message <- published(publisher) do
-      assert message.envelope["data"]["purchase_id"] == @purchase_id
+      assert_received {:fake_wait, 5_000, _pid}
+      refute_received {:fake_wait, _, _}
     end
 
-    other = "019e9000-0000-7000-8000-000000000001"
-    assert :ok = Order.Accepted.publish(publisher, other)
+    test "the order_id is the Order's id, and the purchase_id and shop_id are the Order's",
+         %{publisher: publisher} do
+      purchase_id = accepted()
+      shops = publisher |> published(purchase_id) |> by_shop()
 
-    for message <- collect([]) do
-      assert message.envelope["data"]["purchase_id"] == other
-    end
-  end
-
-  test "line 5: the order_ids differ, and each is a lowercase UUIDv7", %{publisher: publisher} do
-    ids = publisher |> published() |> Enum.map(& &1.envelope["data"]["order_id"])
-
-    assert length(Enum.uniq(ids)) == 2
-    for id <- ids, do: assert(id =~ @uuidv7)
-  end
-
-  test "line 6: each shop's lines are its line of cart's fixed Purchase", %{publisher: publisher} do
-    shops = publisher |> published() |> by_shop()
-
-    assert shops["shop_42"].envelope["data"]["lines"] == [
-             %{"sku_id" => "019df244-fa20-72b6-a1cf-300ff7354d1d", "quantity" => 1}
-           ]
-
-    assert shops["shop_7"].envelope["data"]["lines"] == [
-             %{"sku_id" => "019dfdbc-4f70-7952-bc65-165ee40433e7", "quantity" => 2}
-           ]
-  end
-
-  test "line 7: each data validates against the order.accepted data schema in contracts/events.md",
-       %{publisher: publisher} do
-    root = JSV.build!(Order.EventContract.data_schema!("order.accepted"), formats: true)
-
-    for message <- published(publisher) do
-      assert {:ok, _} = JSV.validate(message.envelope["data"], root)
-    end
-  end
-
-  test "line 7: the schema check rejects data that breaks the contract", %{publisher: publisher} do
-    # So a pass above means the validator checks the schema, not nothing.
-    root = JSV.build!(Order.EventContract.data_schema!("order.accepted"), formats: true)
-    [message | _] = published(publisher)
-    data = message.envelope["data"]
-
-    assert {:error, _} = JSV.validate(Map.delete(data, "order_id"), root)
-    assert {:error, _} = JSV.validate(Map.put(data, "lines", []), root)
-    assert {:error, _} = JSV.validate(Map.put(data, "accepted_at", "yesterday"), root)
-  end
-
-  test "line 8: each body is an envelope with exactly id, type, occurred_at, version and data",
-       %{publisher: publisher} do
-    started = DateTime.utc_now()
-    messages = published(publisher)
-
-    for %{envelope: envelope} <- messages do
-      assert envelope |> Map.keys() |> Enum.sort() == [
-               "data",
-               "id",
-               "occurred_at",
-               "type",
-               "version"
-             ]
-
-      assert envelope["id"] =~ @uuidv7
-      assert envelope["type"] == "order.accepted"
-      assert envelope["version"] === 1
-
-      for field <- [envelope["occurred_at"], envelope["data"]["accepted_at"]] do
-        assert field =~ @rfc3339_utc
-        assert {:ok, time, 0} = DateTime.from_iso8601(field)
-        assert DateTime.compare(time, started) != :lt
+      for {order, _status} <- Orders.of_purchase(purchase_id) do
+        data = shops[order.shop_id].envelope["data"]
+        assert data["order_id"] == order.id
+        assert data["order_id"] =~ @uuidv7
+        assert data["purchase_id"] == purchase_id
+        assert data["shop_id"] == order.shop_id
       end
     end
 
-    assert messages |> Enum.map(& &1.envelope["id"]) |> Enum.uniq() |> length() == 2
+    test "the lines hold the sku_id and quantity of each OrderSku of the Order",
+         %{publisher: publisher} do
+      data = data() |> add_line("shop_42", 4)
+      purchase_id = accepted(data)
+      shops = publisher |> published(purchase_id) |> by_shop()
+
+      for shop <- ["shop_42", "shop_7"] do
+        want =
+          for line <- data["lines"], line["shop_id"] == shop do
+            %{"sku_id" => line["sku_id"], "quantity" => line["quantity"]}
+          end
+
+        assert Enum.sort(shops[shop].envelope["data"]["lines"]) == Enum.sort(want)
+      end
+
+      assert length(shops["shop_42"].envelope["data"]["lines"]) == 2
+    end
+
+    test "accepted_at and occurred_at both give the time on the Order's accepted row",
+         %{publisher: publisher} do
+      purchase_id = accepted()
+      shops = publisher |> published(purchase_id) |> by_shop()
+
+      for {order, status} <- Orders.of_purchase(purchase_id) do
+        assert status.status == :accepted
+        envelope = shops[order.shop_id].envelope
+        want = DateTime.to_iso8601(status.created_at)
+
+        assert envelope["data"]["accepted_at"] == want
+        assert envelope["occurred_at"] == want
+        assert {:ok, time, 0} = DateTime.from_iso8601(want)
+        assert DateTime.compare(time, status.created_at) == :eq
+      end
+    end
+
+    test "the envelope is exactly id, type, occurred_at, version and data, with an id of its own",
+         %{publisher: publisher} do
+      messages = published(publisher, accepted())
+
+      for %{envelope: envelope} <- messages do
+        assert envelope |> Map.keys() |> Enum.sort() ==
+                 ["data", "id", "occurred_at", "type", "version"]
+
+        assert envelope["id"] =~ @uuidv7
+        assert envelope["type"] == "order.accepted"
+        assert envelope["version"] === 1
+      end
+
+      assert messages |> Enum.map(& &1.envelope["id"]) |> Enum.uniq() |> length() == 2
+    end
+
+    test "each data validates against the order.accepted data schema in contracts/events.md",
+         %{publisher: publisher} do
+      root = JSV.build!(Order.EventContract.data_schema!("order.accepted"), formats: true)
+      messages = published(publisher, accepted())
+      assert length(messages) == 2
+
+      for message <- messages do
+        assert {:ok, _} = JSV.validate(message.envelope["data"], root)
+      end
+
+      # So a pass above means the validator checks the schema, not nothing.
+      data = hd(messages).envelope["data"]
+      assert {:error, _} = JSV.validate(Map.delete(data, "order_id"), root)
+      assert {:error, _} = JSV.validate(Map.put(data, "lines", []), root)
+      assert {:error, _} = JSV.validate(Map.put(data, "accepted_at", "yesterday"), root)
+    end
+
+    test "each is persistent JSON of type order.accepted, with the envelope id as message_id",
+         %{publisher: publisher} do
+      for message <- published(publisher, accepted()) do
+        assert Enum.sort(message.properties) ==
+                 Enum.sort(
+                   persistent: true,
+                   content_type: "application/json",
+                   type: "order.accepted",
+                   message_id: message.envelope["id"]
+                 )
+      end
+    end
+
+    test "each goes to fennel.events with routing key order.accepted", %{publisher: publisher} do
+      for message <- published(publisher, accepted()) do
+        assert message.exchange == "fennel.events"
+        assert message.routing_key == "order.accepted"
+      end
+    end
   end
 
-  test "line 9: each is persistent JSON of type order.accepted, with the envelope id as message_id",
+  describe "line 9: an Order the policy rejects" do
+    test "has no order.accepted, and the others have theirs", %{publisher: publisher} do
+      purchase_id =
+        accepted(data(), fn o ->
+          if o.shop_id == "shop_7", do: {:reject, "closed"}, else: :accept
+        end)
+
+      assert publisher |> published(purchase_id) |> Enum.map(& &1.envelope["data"]["shop_id"]) ==
+               ["shop_42"]
+    end
+
+    test "a Purchase with no accepted Order publishes nothing, and returns :ok at once",
+         %{publisher: publisher} do
+      purchase_id = accepted(data(), fn _order -> {:reject, "closed"} end)
+
+      assert published(publisher, purchase_id) == []
+      refute_received {:fake_wait, _, _}
+    end
+  end
+
+  test "line 13: a second publish carries the same data and occurred_at, and a new envelope id",
        %{publisher: publisher} do
-    for message <- published(publisher) do
-      assert Enum.sort(message.properties) ==
-               Enum.sort(
-                 persistent: true,
-                 content_type: "application/json",
-                 type: "order.accepted",
-                 message_id: message.envelope["id"]
-               )
-    end
-  end
+    purchase_id = accepted()
+    first = publisher |> published(purchase_id) |> by_shop()
+    second = publisher |> published(purchase_id) |> by_shop()
 
-  test "line 10: each goes to fennel.events with routing key order.accepted",
-       %{publisher: publisher} do
-    for message <- published(publisher) do
-      assert message.exchange == "fennel.events"
-      assert message.routing_key == "order.accepted"
-    end
-  end
+    assert Map.keys(first) == Map.keys(second)
 
-  test "the fixed ids are the same on every publish", %{publisher: publisher} do
-    ids = fn ->
-      publisher
-      |> published()
-      |> Enum.map(&{&1.envelope["id"], &1.envelope["data"]["order_id"]})
+    for {shop, message} <- first do
+      again = second[shop].envelope
+      assert again["data"] == message.envelope["data"]
+      assert again["occurred_at"] == message.envelope["occurred_at"]
+      assert again["id"] != message.envelope["id"]
     end
-
-    assert ids.() == ids.()
   end
 end

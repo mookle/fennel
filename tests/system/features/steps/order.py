@@ -109,13 +109,126 @@ def accepted_contents(context):
             )
         checks.uuidv7(data.order_id, "an order_id")
         order_ids.append(data.order_id)
-        lines = [(line.sku_id, line.quantity) for line in data.lines]
-        if lines != shops[data.shop_id]:
+        # The lines of an order.accepted follow no set order, so the step
+        # compares them sorted.
+        lines = sorted((line.sku_id, line.quantity) for line in data.lines)
+        if lines != sorted(shops[data.shop_id]):
             raise AssertionError(
-                f"the lines of {data.shop_id} are {lines}, want {shops[data.shop_id]}"
+                f"the lines of {data.shop_id} are {lines}, want {sorted(shops[data.shop_id])}"
             )
     if len(set(order_ids)) != len(order_ids):
         raise AssertionError(f"the order_ids {order_ids} are not distinct")
+
+
+@then(
+    "each order.accepted gives one time as both its accepted_at and its occurred_at, "
+    "and has a lowercase UUIDv7 envelope id of its own"
+)
+def accepted_times_and_ids(context):
+    ids = []
+    for message in context.accepted:
+        envelope = decode_json(Envelope, message.body)
+        data = accepted_data(message)
+        if data.accepted_at != envelope.occurred_at:
+            raise AssertionError(
+                f"data.accepted_at is {data.accepted_at}, and occurred_at is "
+                f"{envelope.occurred_at}, want the same time"
+            )
+        checks.uuidv7(envelope.id, "an envelope id")
+        ids.append(envelope.id)
+    if len(set(ids)) != len(ids):
+        raise AssertionError(f"the envelope ids {ids} are not distinct")
+
+
+# A Purchase delivered again (task 021, Outcome 11 and 13).
+
+
+@when("a valid purchase.submitted is published to fennel.events twice")
+def publish_twice(context):
+    message = messages.purchase_submitted()
+    body = json.dumps(message)
+    publish(context, "purchase.submitted", body)
+    publish(context, "purchase.submitted", body)
+    context.purchase = decode(PurchaseSubmitted, message["data"])
+
+
+@when(
+    "a purchase.submitted with the same purchase_id and other lines is published to fennel.events"
+)
+def publish_other_lines(context):
+    message = messages.purchase_submitted_with_other_lines(context.purchase_id)
+    other = decode(PurchaseSubmitted, message["data"])
+    if sorted(shops_of(other).items()) == sorted(shops_of(context.purchase).items()):
+        raise AssertionError("the second purchase.submitted has the first's lines")
+    publish(context, "purchase.submitted", json.dumps(message))
+
+
+@then(
+    "exactly two order.accepted for each shop of the purchase.submitted carry its purchase_id"
+)
+@then(
+    "exactly two order.accepted for each shop of the first purchase.submitted carry its purchase_id"
+)
+def two_per_shop(context):
+    shops = shops_of(context.purchase)
+    received = expect_exactly(
+        context.queues["order.accepted"],
+        carries(context.purchase.purchase_id),
+        2 * len(shops),
+        "order.accepted with the purchase_id",
+    )
+    by_shop: dict[str, list[broker.Message]] = {}
+    for message in received:
+        by_shop.setdefault(accepted_data(message).shop_id, []).append(message)
+    counts = {shop: len(found) for shop, found in by_shop.items()}
+    if counts != {shop: 2 for shop in shops}:
+        raise AssertionError(
+            f"the order.accepted per shop are {counts}, want two for each of {sorted(shops)}"
+        )
+    context.accepted = received
+    context.accepted_by_shop = by_shop
+
+
+@then(
+    "the two for each shop carry the same order_id, accepted_at, occurred_at and lines, "
+    "and envelope ids of their own"
+)
+def two_the_same(context):
+    for shop, (first, second) in context.accepted_by_shop.items():
+        a, b = decode_json(Envelope, first.body), decode_json(Envelope, second.body)
+        da, db = accepted_data(first), accepted_data(second)
+        for field, x, y in [
+            ("order_id", da.order_id, db.order_id),
+            ("accepted_at", da.accepted_at, db.accepted_at),
+            ("occurred_at", a.occurred_at, b.occurred_at),
+            (
+                "lines",
+                sorted((line.sku_id, line.quantity) for line in da.lines),
+                sorted((line.sku_id, line.quantity) for line in db.lines),
+            ),
+        ]:
+            if x != y:
+                raise AssertionError(
+                    f"the two order.accepted of {shop} differ in {field}: {x} and {y}"
+                )
+        if a.id == b.id:
+            raise AssertionError(
+                f"the two order.accepted of {shop} share the envelope id {a.id}"
+            )
+
+
+@then(
+    "each of them carries the SKU ids and quantities of its shop's lines in the first purchase.submitted"
+)
+def first_lines(context):
+    shops = shops_of(context.purchase)
+    for message in context.accepted:
+        data = accepted_data(message)
+        lines = sorted((line.sku_id, line.quantity) for line in data.lines)
+        if lines != sorted(shops[data.shop_id]):
+            raise AssertionError(
+                f"the lines of {data.shop_id} are {lines}, want the first's, {sorted(shops[data.shop_id])}"
+            )
 
 
 @then("order publishes an order.accepted for each shop of a new Purchase")
@@ -200,7 +313,8 @@ def refusing_queue(context):
 
 @when("a valid purchase.submitted is published to fennel.events")
 def publish_valid(context):
-    context.purchase_id = publish_purchase(context).purchase_id
+    context.purchase = publish_purchase(context)
+    context.purchase_id = context.purchase.purchase_id
 
 
 @then(
@@ -210,15 +324,17 @@ def dead_lettered_at_limit(context):
     queue = broker.DeadLetterQueue(scenario.amqp(context), "order.purchase.submitted")
 
     def ours(message: broker.Message) -> bool:
+        # The queue also holds the messages of other scenarios that order
+        # could not handle, some of them a purchase.submitted that is not
+        # valid, and none of them is this scenario's.
         try:
             envelope = decode_json(Envelope, message.body)
+            if envelope.type != "purchase.submitted":
+                return False
+            purchase = decode(PurchaseSubmitted, envelope.data)
         except AssertionError:
             return False
-        return (
-            envelope.type == "purchase.submitted"
-            and decode(PurchaseSubmitted, envelope.data).purchase_id
-            == context.purchase_id
-        )
+        return purchase.purchase_id == context.purchase_id
 
     found = wait_for(queue, ours, "the purchase.submitted")
     reason = found.x_death_reason()
