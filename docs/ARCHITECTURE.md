@@ -31,7 +31,7 @@ This section defines each term once, and it is the source of truth for all of th
 
 **The concepts.**
 
-- **Cart**: the container for an intended order. It owns line items, addresses and payment method. It can hold line items from more than one shop.
+- **Cart**: the container for an intended order. It owns line items, addresses and payment method. It can hold line items from more than one shop. A user has one Cart, and the first add creates it (ADR-0038).
 - **Checkout**: the procedure inside `cart` that adds an address and a payment method to a Cart, then submits it. It is a UX process, not a domain. It ends when it mints a `purchase_id` and publishes `purchase.submitted`. It never creates orders.
 - **Purchase**: the buyer's single submitted act, across many shops. `cart` creates it at submission and owns it. It is durable, immutable, and the customer-facing reference that `purchase_id` keys. This is where intent becomes a record.
 - **Order**: the per-shop unit of obligation. `order` creates one Order per shop from a Purchase, mints each `order_id`, and carries `purchase_id` as a back-reference. It then runs the order state machine.

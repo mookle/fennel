@@ -6,7 +6,6 @@ import uuid
 from dataclasses import dataclass
 
 from support import broker, contracts, docker, http, settings
-from support.events import CartCreated
 from support.watch import poll
 
 # The token the scenario's own product containers accept from the suite.
@@ -58,36 +57,31 @@ CONNECTIONS = {"cart": 1, "order": 2, "product": 1}
 ITEM_QUANTITY = 2
 
 
-def create_cart(base: str) -> http.Reply:
-    return http.call("POST", f"{base}/v1/carts")
+def new_user() -> str:
+    """A user id no other scenario uses, so the user has no cart. A user's
+    first add creates the user's cart."""
+    return f"user-{uuid.uuid4().hex}"
 
 
-def new_cart(base: str) -> str:
-    """Creates a cart, and returns its id."""
-    reply = create_cart(base)
-    if reply.status != 201:
-        raise AssertionError(f"want status 201; {reply.describe()}")
-    return reply.decode(CartCreated).id
+def add_item(base: str, user_id: str) -> http.Reply:
+    """Adds ITEM_QUANTITY of the SKU item_sku_id() to the cart of USER_ID."""
+    return add(base, user_id, item_sku_id(), ITEM_QUANTITY)
 
 
-def add_item(base: str, cart_id: str) -> http.Reply:
-    """Adds ITEM_QUANTITY of the SKU item_sku_id() to the cart CART_ID."""
-    return add(base, cart_id, item_sku_id(), ITEM_QUANTITY)
-
-
-def add(base: str, cart_id: str, sku_id: str, quantity: int) -> http.Reply:
-    """Adds QUANTITY of the SKU SKU_ID to the cart CART_ID."""
+def add(base: str, user_id: str, sku_id: str, quantity: int) -> http.Reply:
+    """Adds QUANTITY of the SKU SKU_ID to the cart of USER_ID."""
     # The timeout covers the retries of cart's call to product, about 7 seconds.
     return http.call(
         "POST",
-        f"{base}/v1/carts/{cart_id}/items",
+        f"{base}/v1/users/{user_id}/cart/items",
         body={"sku_id": sku_id, "quantity": quantity},
         timeout=30,
     )
 
 
-def checkout(base: str, cart_id: str) -> http.Reply:
-    return http.call("POST", f"{base}/v1/carts/{cart_id}/checkout", timeout=30)
+def checkout(base: str, user_id: str) -> http.Reply:
+    """Checks out the cart of USER_ID."""
+    return http.call("POST", f"{base}/v1/users/{user_id}/cart/checkout", timeout=30)
 
 
 @dataclass(frozen=True)

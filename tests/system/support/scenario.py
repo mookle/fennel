@@ -13,6 +13,9 @@ def begin(context) -> None:
     # starts one (support/services.py).
     context.container = None
     context.replies = {}
+    # The user id behind each user the scenario names, each of its own
+    # (support/services.py, new_user).
+    context.users = {}
     context.queues = {}
     context.amqp = None
 

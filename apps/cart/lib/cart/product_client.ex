@@ -17,6 +17,43 @@ defmodule Cart.ProductClient do
   require Logger
 
   @doc """
+  Resolves the one SKU `sku_id` with `batch_get/1`, and gives its `shop_id`.
+
+  Returns `{:ok, shop_id}` when `product` answers 200 and its `items` holds an
+  entry whose `sku_id` equals `sku_id`, with that entry's `shop_id`, and
+  `{:error, :unknown_sku}` when it answers 200 without one, whether it lists
+  the id in `missing` or not. Returns `{:error, :no_shop_id}` when the entry's
+  `shop_id` is missing or not a string, which breaks the contract's `SkuBatch`
+  schema and counts as a failed call, after one warning in the log. Returns
+  the `{:error, reason}` of `batch_get/1` for a failed call.
+  """
+  @spec resolve(String.t()) ::
+          {:ok, String.t()}
+          | {:error, :unknown_sku | :no_shop_id | {:status, integer()} | Exception.t()}
+  def resolve(sku_id) when is_binary(sku_id) do
+    case batch_get([sku_id]) do
+      {:ok, %{"items" => items}} when is_list(items) ->
+        case Enum.find(items, &match?(%{"sku_id" => ^sku_id}, &1)) do
+          nil ->
+            {:error, :unknown_sku}
+
+          %{"shop_id" => shop_id} when is_binary(shop_id) ->
+            {:ok, shop_id}
+
+          _item ->
+            Logger.warning("product batchGet failed: the SKU's entry holds no shop_id string")
+            {:error, :no_shop_id}
+        end
+
+      {:ok, _body} ->
+        {:error, :unknown_sku}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
   Resolves `sku_ids` with `GET /skus:batchGet`.
 
   Returns `{:ok, body}` when `product` answers 200, with the body as Req

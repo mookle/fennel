@@ -5,7 +5,6 @@ from behave import given, then, when
 
 from support import broker, checks, contracts, docker, scenario, services, settings
 from support.events import (
-    CartCreated,
     CartItem,
     CheckoutAccepted,
     Envelope,
@@ -30,37 +29,68 @@ def base(context) -> str:
     return settings.CART_URL
 
 
-# The API.
+# The API. A scenario names each user, and each name stands for a user id of
+# the scenario's own.
 
 
-@when("a client creates a cart")
-def creates_cart(context):
-    record(context, "create", services.create_cart(settings.CART_URL))
+def user(context, name: str) -> str:
+    """The user id of the user NAME, which a Given step introduced."""
+    if name not in context.users:
+        raise AssertionError(f"no step introduced user {name}")
+    return context.users[name]
 
 
-@then("the create replies 201 with a lowercase UUIDv7 id")
-def create_replied(context):
-    reply = context.replies["create"]
+@given("user {name} has no cart")
+def user_without_cart(context, name):
+    context.users[name] = services.new_user()
+
+
+@given("user {name}'s cart holds {quantity:d} of shop {shop}'s SKU")
+def user_with_cart(context, name, quantity, shop):
+    context.users[name] = services.new_user()
+    sku = services.shop_sku(shop)
+    reply = services.add(
+        settings.CART_URL, context.users[name], sku["sku_id"], quantity
+    )
+    assert_item(reply, sku, quantity)
+
+
+@when("a client adds {quantity:d} of shop {shop}'s SKU to user {name}'s cart")
+def adds_shop_sku(context, quantity, shop, name):
+    sku_id = services.shop_sku(shop)["sku_id"]
+    reply = services.add(settings.CART_URL, user(context, name), sku_id, quantity)
+    record(context, "add", reply)
+
+
+@when(
+    "a client adds {quantity:d} of the SkuBatch example's missing SKU to user {name}'s cart"
+)
+def adds_missing_sku(context, quantity, name):
+    batch = contracts.openapi_example("product.openapi.yaml", "SkuBatch")
+    sku_id = batch["missing"][0]
+    reply = services.add(settings.CART_URL, user(context, name), sku_id, quantity)
+    record(context, "add", reply)
+
+
+def assert_item(reply, sku: dict, quantity: int) -> None:
+    """REPLY is 201, with the CartItem of SKU, an item of product's SkuBatch
+    example: its sku_id, its shop_id and QUANTITY."""
     checks.status(reply, 201)
-    checks.uuidv7(reply.decode(CartCreated).id, "the cart id")
-
-
-@when("a client adds an item to that cart")
-def adds_to_that_cart(context):
-    cart_id = context.replies["create"].decode(CartCreated).id
-    record(context, "add", services.add_item(settings.CART_URL, cart_id))
-
-
-@then("the add replies 201 with the SKU id and the quantity the client sent")
-def add_replied(context):
-    reply = context.replies["add"]
-    checks.status(reply, 201)
+    checks.json_media_type(reply)
     item = reply.decode(CartItem)
-    want = (services.item_sku_id(), services.ITEM_QUANTITY)
-    if (item.sku_id, item.quantity) != want:
+    want = (sku["sku_id"], sku["shop_id"], quantity)
+    if (item.sku_id, item.shop_id, item.quantity) != want:
         raise AssertionError(
-            f"the add replied {reply.text!r}, want the SKU id and quantity {want}"
+            f"the add replied {reply.text!r}, want the SKU id {want[0]}, "
+            f"the shop id {want[1]} and the quantity {want[2]}"
         )
+
+
+@then(
+    "the add replies 201 with shop {shop}'s SKU id, its shop id and the quantity {quantity:d}"
+)
+def add_replied(context, shop, quantity):
+    assert_item(context.replies["add"], services.shop_sku(shop), quantity)
 
 
 @then("the {kind} replies {status:d} with the error code {code}")
@@ -103,13 +133,9 @@ def cart_product_fails(context, fails):
     )
 
 
-@when("a client adds an item to a cart on that container")
+@when("a client adds an item to a user's cart on that container")
 def adds_on_container(context):
-    record(
-        context,
-        "add",
-        services.add_item(base(context), services.new_cart(base(context))),
-    )
+    record(context, "add", services.add_item(base(context), services.new_user()))
 
 
 @then(
@@ -141,21 +167,22 @@ def log_holds_no_token(context):
 # Checkout and purchase.submitted.
 
 
-@when("a client checks out a cart")
+@when("a client checks out a user's cart")
 def checks_out(context):
     record(
-        context,
-        "checkout",
-        services.checkout(settings.CART_URL, services.new_cart(settings.CART_URL)),
+        context, "checkout", services.checkout(settings.CART_URL, services.new_user())
     )
 
 
-@when("a client checks out a cart on that container")
+@when("a client checks out a user's cart on that container")
 def checks_out_on_container(context):
+    record(context, "checkout", services.checkout(base(context), services.new_user()))
+
+
+@when("a client checks out user {name}'s cart")
+def checks_out_user(context, name):
     record(
-        context,
-        "checkout",
-        services.checkout(base(context), services.new_cart(base(context))),
+        context, "checkout", services.checkout(settings.CART_URL, user(context, name))
     )
 
 
@@ -165,6 +192,22 @@ def checkout_replied(context):
     checks.status(reply, 202)
     context.purchase_id = reply.decode(CheckoutAccepted).purchase_id
     checks.uuidv7(context.purchase_id, "the purchase_id")
+
+
+@then(
+    "the checkout replies 202 with the purchase_id of cart's PurchaseSubmittedExample"
+)
+def checkout_replied_fixed(context):
+    reply = context.replies["checkout"]
+    checks.status(reply, 202)
+    checks.json_media_type(reply)
+    want = contracts.openapi_example("cart.openapi.yaml", "PurchaseSubmittedExample")[
+        "purchase_id"
+    ]
+    got = reply.decode(CheckoutAccepted).purchase_id
+    if got != want:
+        raise AssertionError(f"the purchase_id is {got!r}, want {want!r}")
+    context.purchase_id = want
 
 
 def purchase_data(message: broker.Message) -> PurchaseSubmitted:
@@ -271,10 +314,9 @@ def amounts(context):
         checks.amount(value, "an amount")
 
 
-@when("a client creates a cart and adds an item to it")
-def creates_and_adds(context):
-    cart_id = services.new_cart(settings.CART_URL)
-    record(context, "add", services.add_item(settings.CART_URL, cart_id))
+@when("a client adds an item to a user's cart")
+def adds_item(context):
+    record(context, "add", services.add_item(settings.CART_URL, services.new_user()))
     checks.status(context.replies["add"], 201)
 
 
@@ -282,9 +324,9 @@ def creates_and_adds(context):
     "the only purchase.submitted the test queue receives is the one a later checkout publishes"
 )
 def only_the_checkout(context):
-    # The control: a checkout publishes one purchase.submitted. Had the
-    # create or the add published one too, the queue would receive two.
-    reply = services.checkout(settings.CART_URL, services.new_cart(settings.CART_URL))
+    # The control: a checkout publishes one purchase.submitted. Had the add
+    # published one too, the queue would receive two.
+    reply = services.checkout(settings.CART_URL, services.new_user())
     checks.status(reply, 202)
     expect_one(
         context.queues["purchase.submitted"],
@@ -313,9 +355,7 @@ def checkout_works(context):
     )
     context.queues["purchase.submitted"] = queue
     record(
-        context,
-        "checkout",
-        services.checkout(settings.CART_URL, services.new_cart(settings.CART_URL)),
+        context, "checkout", services.checkout(settings.CART_URL, services.new_user())
     )
     checkout_replied(context)
     one_submitted(context)
@@ -331,12 +371,12 @@ def checkout_works(context):
 def demo_flow(context, quantity_a, quantity_b):
     # The quantity the client adds of the SKU of each shop.
     context.added = {"A": quantity_a, "B": quantity_b}
-    cart_id = services.new_cart(settings.CART_URL)
+    user_id = services.new_user()
     for shop, quantity in context.added.items():
         sku_id = services.shop_sku(shop)["sku_id"]
-        reply = services.add(settings.CART_URL, cart_id, sku_id, quantity)
+        reply = services.add(settings.CART_URL, user_id, sku_id, quantity)
         checks.status(reply, 201)
-    record(context, "checkout", services.checkout(settings.CART_URL, cart_id))
+    record(context, "checkout", services.checkout(settings.CART_URL, user_id))
 
 
 @then("its lines are the SKUs and quantities the client added, each with its shop")

@@ -4,56 +4,56 @@ info:
   version: "0.1.0"
   description: >
     The buyer-facing API of the cart service, which owns the Cart, its
-    CartItems and the Purchase that checkout submits. At this stage the
-    service is a facade with fixed responses. It holds no state and validates
-    no input. Creating a Cart always returns the same cart id, adding a
-    CartItem echoes the request's sku_id and quantity, and checkout always
-    returns the same purchase_id. Any cart id in the path gets the same
-    answer. The examples carry the fixed values. Adding a CartItem calls the
-    product service to resolve the sku_id, and ignores the answer. When that
-    call fails, because product is down or rejects it, the add returns 502.
-    Creating a Cart and checkout do not call product. Checkout publishes one
-    purchase.submitted event to the message broker, with fixed data, and
-    returns 202 only after the broker confirms it. When the broker does not
-    confirm it, checkout returns 502. Creating a Cart and adding a CartItem
-    publish nothing. The API takes no auth for now, because no ADR names a
-    caller of cart.
+    CartItems and the Purchase that checkout submits. A user has one Cart,
+    and the path names the user, not the Cart: a Cart has no id, and its key
+    is the user_id. The user's first successful add creates the Cart, and no
+    endpoint creates one otherwise. A Cart lives in memory, in a process of
+    its own, until cart restarts or the process exits. The API takes no auth
+    for now, so any client can write to any user's Cart.
+
+
+    The add validates its body, then resolves the SKU with one call to the
+    product service, and only then stores the line, with the shop_id that
+    product gives for the SKU. An add of an SKU the Cart already holds adds
+    to its quantity. A Cart holds at most 100 distinct SKUs. A failed add
+    leaves the Cart unchanged, and creates none. The add publishes nothing.
+
+
+    Checkout is still a facade. It reads no Cart and leaves any Cart
+    unchanged, for any user_id. It publishes one purchase.submitted event to
+    the message broker, with fixed data, and returns the same purchase_id
+    after the broker confirms the event. When the broker does not confirm
+    it, checkout returns 502. Checkout does not call product.
 servers:
   - url: http://cart:4000/v1
     description: Base URL on the Compose network, where `cart` is the service name
 security: []
 tags:
   - name: carts
-    description: Cart management and checkout
+    description: A user's Cart and its checkout
 
 paths:
-  /carts:
-    post:
-      tags: [carts]
-      summary: Create a Cart
-      description: The facade takes no request body and returns the same cart id on every call.
-      responses:
-        '201':
-          description: Created
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Cart' }
-              examples:
-                default: { $ref: '#/components/examples/CartCreated' }
-
-  /carts/{id}/items:
+  /users/{user_id}/cart/items:
     parameters:
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid }, description: The cart id }
+      - $ref: '#/components/parameters/UserId'
     post:
       tags: [carts]
-      summary: Add a CartItem to a Cart
+      summary: Add a CartItem to the user's Cart
       description: >
-        The facade calls GET /skus:batchGet on the product service with the
-        request's sku_id, and ignores the answer. When product answers 200,
-        the facade echoes sku_id and quantity from the request, for any cart
-        id. When the call fails for any reason, including a 400 from product
-        for a sku_id that is missing or not a UUID, the add returns 502. cart
-        itself validates no input.
+        cart first validates the body, and answers 400 without a call to
+        product when it is invalid. It reads the body as JSON whatever its
+        Content-Type, and ignores any field other than sku_id and quantity.
+        It then calls GET /skus:batchGet on the product service with the
+        sku_id alone. The SKU resolves when product answers 200 and its items
+        hold an entry with that sku_id. Only then does cart add the line to
+        the user's Cart, with the entry's shop_id, and create the Cart when
+        the user has none. When the Cart already holds the SKU, the add adds
+        the request's quantity to the line, and the line takes the shop_id
+        of this add's answer.
+
+
+        cart compares and stores the sku_id in lowercase. An add that fails,
+        for any reason, leaves the Cart unchanged, and creates no Cart.
       requestBody:
         required: true
         content:
@@ -63,35 +63,67 @@ paths:
               default: { $ref: '#/components/examples/CartItemAdd' }
       responses:
         '201':
-          description: Created
+          description: >
+            Added. The body is the CartItem the Cart now holds: the sku_id,
+            the shop_id that product gave for it, and the quantity, which is
+            the sum of every add of that SKU.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CartItem' }
               examples:
-                default: { $ref: '#/components/examples/CartItemAdd' }
+                default: { $ref: '#/components/examples/CartItemAdded' }
+        '400':
+          description: >
+            The error code is invalid_request. The body is not a JSON object,
+            or is larger than 8 MB, or its sku_id is missing or not a UUID
+            string, or its quantity is missing, not an integer or less than
+            1. When the body is a JSON object, details holds one line for
+            each invalid field. cart makes no call to product.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                invalidFields: { $ref: '#/components/examples/InvalidItem' }
+                notJson: { $ref: '#/components/examples/NotJson' }
+        '422':
+          description: >
+            The error code is unknown_sku when product answers 200 but its
+            items hold no entry with the sku_id, whether product lists the id
+            in missing or not. The error code is cart_full when the Cart
+            holds 100 distinct SKUs and not this one. An add of an SKU the
+            Cart already holds is never cart_full.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                unknownSku: { $ref: '#/components/examples/UnknownSku' }
+                cartFull: { $ref: '#/components/examples/CartFull' }
         '502':
           description: >
-            The call to product failed: product could not be reached, kept
-            answering a server error, or answered anything other than 200.
-            The body never passes on product's status or answer.
+            The error code is product_unavailable. The call to product
+            failed: product could not be reached, kept answering a server
+            error, or answered anything other than 200, or its entry for the
+            SKU holds no shop_id string. The body never passes on product's
+            status or answer.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               examples:
                 default: { $ref: '#/components/examples/ProductUnavailable' }
 
-  /carts/{id}/checkout:
+  /users/{user_id}/cart/checkout:
     parameters:
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid }, description: The cart id }
+      - $ref: '#/components/parameters/UserId'
     post:
       tags: [carts]
-      summary: Check out a Cart and submit a Purchase
+      summary: Check out the user's Cart and submit a Purchase
       description: >
-        The facade takes no request body. It publishes one purchase.submitted
-        event, whose data is fixed and ignores the cart, and waits for the
-        broker to confirm it. It then returns the same purchase_id on every
-        call, for any cart id. When the broker does not confirm the event in
-        time, checkout returns 502.
+        Checkout is a facade. It takes no request body, reads no Cart, and
+        leaves the user's Cart, if any, unchanged. It answers the same for a
+        user with no Cart. It publishes one purchase.submitted event, whose
+        data is fixed, and waits for the broker to confirm it. It then
+        returns the same purchase_id on every call, for any user_id. When the
+        broker does not confirm the event in time, checkout returns 502.
       responses:
         '202':
           description: Accepted. The Purchase is submitted, and the per-shop orders follow asynchronously.
@@ -102,14 +134,15 @@ paths:
                 default: { $ref: '#/components/examples/PurchaseSubmittedExample' }
         '502':
           description: >
-            The broker did not confirm the purchase.submitted event in time:
-            it nacked it, or sent no confirm within 5 seconds, or less when
-            the checkout first waited for an earlier publish. It also covers
-            a checkout that waited too long to publish at all, and a cart
-            that holds no connection to the broker, cannot publish on it, or
-            is not running its broker process. A 502 does not prove that the event missed the
-            queue, because the broker can take an event whose confirm comes
-            too late. cart does not retry the publish.
+            The error code is broker_unavailable. The broker did not confirm
+            the purchase.submitted event in time: it nacked it, or sent no
+            confirm within 5 seconds, or less when the checkout first waited
+            for an earlier publish. It also covers a checkout that waited too
+            long to publish at all, and a cart that holds no connection to
+            the broker, cannot publish on it, or is not running its broker
+            process. A 502 does not prove that the event missed the queue,
+            because the broker can take an event whose confirm comes too
+            late. cart does not retry the publish.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -117,12 +150,17 @@ paths:
                 default: { $ref: '#/components/examples/BrokerUnavailable' }
 
 components:
+  parameters:
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      description: >
+        The user whose Cart this is. It is an opaque string: any non-empty
+        path segment, compared exactly after percent-decoding.
+      schema: { type: string, minLength: 1 }
+
   schemas:
-    Cart:
-      type: object
-      required: [id]
-      properties:
-        id: { type: string, format: uuid }
     CartItemWrite:
       type: object
       required: [sku_id, quantity]
@@ -131,9 +169,12 @@ components:
         quantity: { type: integer, minimum: 1 }
     CartItem:
       type: object
-      required: [sku_id, quantity]
+      required: [sku_id, shop_id, quantity]
       properties:
         sku_id: { type: string, format: uuid }
+        shop_id:
+          type: string
+          description: The shop of the SKU, as product gave it on the latest add of the SKU.
         quantity: { type: integer, minimum: 1 }
     PurchaseSubmitted:
       type: object
@@ -149,17 +190,42 @@ components:
         details: { type: array, items: { type: string } }
 
   examples:
-    # The fixed values the facade returns. Cart.Router and Cart.Checkout in
-    # apps/cart hold the same ids.
-    CartCreated:
-      summary: The fixed cart id
-      value:
-        id: "019e8a3c-5d20-7a41-9c3e-2b7f1d6e4a80"
     CartItemAdd:
-      summary: A CartItem, which the response echoes from the request
+      summary: An add of 2 of an SKU
       value:
         sku_id: "019df244-fa20-72b6-a1cf-300ff7354d1d"
         quantity: 2
+    CartItemAdded:
+      summary: The Cart now holds 5 of the SKU, after an earlier add of 3
+      value:
+        sku_id: "019df244-fa20-72b6-a1cf-300ff7354d1d"
+        shop_id: "shop_42"
+        quantity: 5
+    InvalidItem:
+      summary: The body's sku_id is not a UUID, and its quantity is less than 1
+      value:
+        code: "invalid_request"
+        message: "The request body is invalid."
+        details:
+          - "sku_id is not a UUID"
+          - "quantity is not an integer of 1 or more"
+    NotJson:
+      summary: The body is not a JSON object
+      value:
+        code: "invalid_request"
+        message: "The request body is not a JSON object."
+    UnknownSku:
+      summary: product does not resolve the SKU
+      value:
+        code: "unknown_sku"
+        message: "The product service does not know the SKU."
+    CartFull:
+      summary: The Cart holds 100 distinct SKUs, and not this one
+      value:
+        code: "cart_full"
+        message: "The cart holds 100 SKUs, the most it can hold."
+    # The fixed purchase id the checkout facade returns. Cart.Checkout in
+    # apps/cart holds the same id.
     PurchaseSubmittedExample:
       summary: The fixed purchase id
       value:

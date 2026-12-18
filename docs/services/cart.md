@@ -18,8 +18,8 @@
 
 A cart organises items (potentially from multiple shops), the payment method and the delivery address. The prices it shows are advisory, because `cart` fetches them live from `product`. A price becomes a fact only when the Purchase crystallises it at submission, so a cart holds nothing worth a price lock.
 
-- `Cart`: `id`, `user_id`, `delivery_address` (embedded), `payment_method_ref` (an opaque token), `created_at`, `updated_at`. There is no status column. Existence is the status: submission deletes the cart, and abandonment derives from age (ADR-0022).
-- `CartItem`: `sku_id`, `shop_id`, `quantity`. These are references only. `cart` fetches the descriptive and price data from `product` for display.
+- `Cart`: `user_id`, `delivery_address` (embedded), `payment_method_ref` (an opaque token), `created_at`, `updated_at`. A user has one Cart, keyed by `user_id`, and a Cart has no id (ADR-0038). There is no status column. Existence is the status: submission deletes the cart, and abandonment derives from age (ADR-0022).
+- `CartItem`: `sku_id`, `shop_id` and `quantity`. The add stores the `shop_id` that `product` gives for the SKU, and each later add of the same SKU replaces it. The rest is a reference only: `cart` fetches the descriptive and price data from `product` for display and at checkout, and checkout takes the `shop_id` for the Purchase from its own fresh call.
 - `Purchase`: the durable record of what the buyer submitted. `cart` creates it at the gate, and it is immutable after that. Fields: `id` (`purchase_id`), `user_id`, `delivery_address` (a snapshot), `lines` (the submitted snapshot: `sku_id`, `shop_id`, `sku_code`, `name`, `description`, `unit_price`, `currency`, `quantity`), `shipping` (per line and total), `submitted_at`.
 
 The model puts `payment_method_ref` on the cart, because selection is intent. Nothing consumes it while payment is out of scope, so it does not cross the boundary on the event (ADR-0001).
@@ -32,7 +32,7 @@ Purchase is also where intent becomes a record. Unlike the cart that produced it
 
 ## Memory-first lifecycle (ADR-0012)
 
-- One process holds each active cart (`Registry` plus `DynamicSupervisor`). The state lives in the process.
+- One process holds each active cart (`Registry` plus `DynamicSupervisor`), registered under its `user_id`. The user's first successful add creates it (ADR-0038). The state lives in the process. Snapshots and the idle timeout do not exist yet, so a cart lives until a restart or until its process exits. The service does not restart a process that exits abnormally, and the user's next add creates a new cart.
 - Snapshots flush to Postgres on **idle timeout** (about 15 minutes) and on **graceful drain**. The drain traps SIGTERM, so a container restart does not lose carts. Submission deletes the row instead of flushing it (ADR-0022).
 - If a process misses on access, it rehydrates from the last snapshot. A miss with no snapshot mints a fresh cart, which is also the path after submission.
 - A cart is **abandoned** when its `updated_at` is older than 48 hours (configurable). Nothing stores that status. It is derived wherever it is read, and a new write revives the cart because the write resets the age (ADR-0021, ADR-0022). Abandoned rows linger until an out-of-band process removes them, which this build defers.
@@ -56,7 +56,7 @@ Submission is producer-agnostic by design. A future bespoke or custom-order fron
 
 ## API surface
 
-`contracts/cart.openapi.yaml` holds the contract for the buyer-facing API: create a Cart, add a CartItem, and check out.
+`contracts/cart.openapi.yaml` holds the contract for the buyer-facing API: add a CartItem at `/v1/users/{user_id}/cart/items`, which creates the user's Cart on its first success, and check out at `/v1/users/{user_id}/cart/checkout`.
 
 ## Product API dependency
 

@@ -8,7 +8,7 @@ Feature: Order acceptance
     And a test queue bound to fennel.events with routing key purchase.submitted
     And a test queue bound to fennel.events with routing key order.accepted
     And order has handled every Purchase submitted before
-    When a client checks out a cart
+    When a client checks out a user's cart
     Then the checkout replies 202 with a lowercase UUIDv7 purchase_id
     And exactly one purchase.submitted with that purchase_id reaches the test queue
     And exactly one order.accepted for each shop of the purchase.submitted reaches the test queue

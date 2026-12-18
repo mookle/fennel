@@ -10,15 +10,24 @@ defmodule Cart.Application do
   end
 
   defp children do
+    # The Carts start in every environment, because the tests call the router
+    # directly. Each Cart is a process under the DynamicSupervisor, registered
+    # under its user_id (Cart.UserCart).
+    carts = [
+      {Registry, keys: :unique, name: Cart.Registry},
+      {DynamicSupervisor, name: Cart.UserCartSupervisor, strategy: :one_for_one}
+    ]
+
     if Application.fetch_env!(:cart, :server) do
-      # The broker connection starts first, but connects in the background, so
-      # the listener does not wait for the broker.
-      [
-        Cart.Broker,
-        {Bandit, plug: Cart.Router, port: Application.fetch_env!(:cart, :port)}
-      ]
+      # The broker connection starts before the listener, but connects in the
+      # background, so the listener does not wait for the broker.
+      carts ++
+        [
+          Cart.Broker,
+          {Bandit, plug: Cart.Router, port: Application.fetch_env!(:cart, :port)}
+        ]
     else
-      []
+      carts
     end
   end
 end

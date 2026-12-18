@@ -64,13 +64,9 @@ class OrderAccepted:
 
 
 @dataclass(frozen=True)
-class CartCreated:
-    id: str
-
-
-@dataclass(frozen=True)
 class CartItem:
     sku_id: str
+    shop_id: str
     quantity: int
 
 

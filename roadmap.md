@@ -84,3 +84,5 @@ Replace one facade at a time, and keep CI green throughout. When a build-out mak
 36. Decide what maintains `products.base_price` once SKUs exist (ADR-0027).
 37. Give order its Order schema, and check the accepted Orders in it as well as through order.accepted.
 38. Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Rule 18 should say so.
+39. Let the buyer set the delivery address on the cart through the API, and carry it on `purchase.submitted` in place of the fixed placeholder.
+40. Serve the cart at `/v1/me/cart`, with the user taken from the buyer's token, once buyer auth exists.

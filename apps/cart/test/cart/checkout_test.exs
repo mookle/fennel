@@ -15,7 +15,10 @@ defmodule Cart.CheckoutTest do
   @password "test-amqp-password-7c1e"
   @url "amqp://cart:#{@password}@rabbitmq.test:5672"
   @uuidv7 ~r/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-  @checkout_path "/v1/carts/019e8a3c-5d20-7a41-9c3e-2b7f1d6e4a80/checkout"
+  @sku_id "019df244-fa20-72b6-a1cf-300ff7354d1d"
+  # The shop_id of @sku_id in the SkuBatch example that the stubbed product
+  # serves.
+  @shop_id "shop_42"
 
   # The product contract's examples, which the fixed data copies (ADR-0015).
   @sku_batch Cart.ProductContract.example!("SkuBatch")
@@ -55,7 +58,17 @@ defmodule Cart.CheckoutTest do
     Cart.Router.call(conn, @opts)
   end
 
-  defp checkout, do: post_json(@checkout_path)
+  defp checkout_path(user_id), do: "/v1/users/#{user_id}/cart/checkout"
+
+  # A user id no other test uses.
+  defp new_user, do: "user-#{System.unique_integer([:positive])}"
+
+  defp checkout(user_id \\ new_user()), do: post_json(checkout_path(user_id))
+
+  defp add(user_id, quantity) do
+    conn = post_json("/v1/users/#{user_id}/cart/items", %{sku_id: @sku_id, quantity: quantity})
+    assert conn.status == 201
+  end
 
   # Checks out, and returns the response with the message the fake received.
   defp checkout_message do
@@ -89,16 +102,29 @@ defmodule Cart.CheckoutTest do
       assert Cart.Router.purchase_id() =~ @uuidv7
     end
 
-    test "returns the same purchase_id on every call and for any cart id, distinct from the cart id" do
-      first = JSON.decode!(checkout().resp_body)
+    test "returns the same purchase_id on every call, for a user with a cart and for one without" do
+      with_cart = new_user()
+      add(with_cart, 2)
 
-      other =
-        JSON.decode!(
-          post_json("/v1/carts/5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e/checkout").resp_body
-        )
+      first = JSON.decode!(checkout(with_cart).resp_body)
+      again = JSON.decode!(checkout(with_cart).resp_body)
+      without_cart = JSON.decode!(checkout().resp_body)
 
-      assert first == other
-      assert first["purchase_id"] != Cart.Router.cart_id()
+      assert first == %{"purchase_id" => Cart.Router.purchase_id()}
+      assert again == first
+      assert without_cart == first
+    end
+
+    test "leaves the user's cart unchanged, and creates none for a user without one" do
+      with_cart = new_user()
+      add(with_cart, 2)
+      without_cart = new_user()
+
+      assert checkout(with_cart).status == 202
+      assert checkout(without_cart).status == 202
+
+      assert Cart.UserCart.lines(with_cart) == %{@sku_id => %{shop_id: @shop_id, quantity: 2}}
+      assert Cart.UserCart.whereis(without_cart) == nil
     end
 
     test "publishes one message, then waits 5 seconds at most for its confirm, before it answers" do
@@ -273,6 +299,16 @@ defmodule Cart.CheckoutTest do
       assert_broker_unavailable(checkout())
     end
 
+    test "returns 502 broker_unavailable for a user with a cart, and leaves the cart unchanged",
+         %{control: control} do
+      user = new_user()
+      add(user, 2)
+      FakeBroker.set(control, :confirm, false)
+
+      assert_broker_unavailable(checkout(user))
+      assert Cart.UserCart.lines(user) == %{@sku_id => %{shop_id: @shop_id, quantity: 2}}
+    end
+
     test "returns 502 broker_unavailable when no confirm comes within 5 seconds", %{
       control: control
     } do
@@ -311,20 +347,25 @@ defmodule Cart.CheckoutTest do
   end
 
   describe "routes other than checkout" do
-    test "POST /v1/carts publishes nothing and keeps its status and body" do
-      conn = post_json("/v1/carts")
+    test "add publishes nothing and keeps its status and body" do
+      conn =
+        post_json("/v1/users/#{new_user()}/cart/items", %{sku_id: @sku_id, quantity: 2})
 
       assert conn.status == 201
-      assert JSON.decode!(conn.resp_body) == %{"id" => Cart.Router.cart_id()}
+
+      assert JSON.decode!(conn.resp_body) == %{
+               "sku_id" => @sku_id,
+               "shop_id" => @shop_id,
+               "quantity" => 2
+             }
+
       refute_received {:fake_publish, _, _, _, _}
     end
 
-    test "add publishes nothing and keeps its status and body" do
-      sku_id = "019df244-fa20-72b6-a1cf-300ff7354d1d"
-      conn = post_json("/v1/carts/#{Cart.Router.cart_id()}/items", %{sku_id: sku_id, quantity: 2})
+    test "the checkout path that took a cart id replies 404 and publishes nothing" do
+      conn = post_json("/v1/carts/019e8a3c-5d20-7a41-9c3e-2b7f1d6e4a80/checkout")
 
-      assert conn.status == 201
-      assert JSON.decode!(conn.resp_body) == %{"sku_id" => sku_id, "quantity" => 2}
+      assert conn.status == 404
       refute_received {:fake_publish, _, _, _, _}
     end
   end

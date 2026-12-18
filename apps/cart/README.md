@@ -30,11 +30,23 @@ To run the service without Docker:
 1. Fetch the dependencies with `mix deps.get`.
 2. Start the service with `MIX_ENV=prod mix run --no-halt`, with `FENNEL_CART_PRODUCT_URL`, `FENNEL_CART_PRODUCT_TOKEN` and `FENNEL_CART_AMQP_URL` set.
 
-For a `product` that Compose runs, the URL is `http://localhost:8080/v1`. If the tree publishes `product` on another port, as a worktree does, replace `localhost:8080` with the address that `docker compose port product 8080` prints. Compose publishes no AMQP port on the host, so a service outside Docker cannot reach the Compose `rabbitmq`, and its checkout returns 502. `config/runtime.exs` reads the three variables only in the `prod` environment. In the `dev` environment the service starts, but adding a CartItem returns 500, and checkout returns 502.
+For a `product` that Compose runs, the URL is `http://localhost:8080/v1`. If the tree publishes `product` on another port, as a worktree does, replace `localhost:8080` with the address that `docker compose port product 8080` prints. Compose publishes no AMQP port on the host, so a service outside Docker cannot reach the Compose `rabbitmq`, and its checkout returns 502. `config/runtime.exs` reads the three variables only in the `prod` environment. In the `dev` environment the service starts, but an add with a valid body returns 500, and checkout returns 502.
+
+## Carts
+
+A user has one Cart, and the path names the user, not the Cart: `POST /v1/users/{user_id}/cart/items` adds a CartItem, and `POST /v1/users/{user_id}/cart/checkout` checks out. A Cart has no id. The `user_id` is any non-empty path segment, compared exactly after percent-decoding. The API takes no auth, so any client can write to any user's Cart. `contracts/cart.openapi.yaml` gives every reply, with an example of each.
+
+Each Cart is a process of its own, registered under its `user_id` in a `Registry` and started under a `DynamicSupervisor` (ADR-0012). The user's first successful add creates the Cart, and no endpoint creates one otherwise. A Cart lives only in memory, until the service restarts or the process exits. The service does not restart a Cart process that exits abnormally, so that Cart is gone, and the user's next add creates a new one.
+
+A CartItem is a `sku_id`, the `shop_id` that `product` gives for the SKU, and a `quantity`, and the add replies with the CartItem the Cart now holds. An add of an SKU the Cart already holds adds the request's quantity to its line, and the reply carries the sum. The line takes the `shop_id` of the latest add. A Cart holds at most 100 distinct SKUs, the most `GET /skus:batchGet` resolves in one call. An add of another SKU then returns 422 with the code `cart_full`.
 
 ## Calls to product
 
-Adding a CartItem, `POST /v1/carts/{id}/items`, calls `GET /skus:batchGet` on `product` with the request's `sku_id` and the bearer token, and ignores the response body. When `product` answers 200, the add echoes `sku_id` and `quantity` as before. When `product` is down, rejects the call or gives any other answer than 200, the add fails with 502 and a JSON body whose `code` is `product_unavailable`. A 400 from `product` for a bad `sku_id` also gives 502, because `cart` passes no `product` status through. `cart` logs each failed call once, at warning level, with the status or the transport error.
+The add first validates its body. It reads the body as JSON whatever its `Content-Type`, and it needs a JSON object with a `sku_id` that is a UUID string and a `quantity` that is an integer of 1 or more. Otherwise it returns 400 with the code `invalid_request`, and `details` names each invalid field. It ignores any other field, and stores the `sku_id` in lowercase.
+
+A valid add then calls `GET /skus:batchGet` on `product` with the bearer token and the one `sku_id`. The SKU resolves when `product` answers 200 and its `items` hold an entry with that `sku_id`. Only then does the add store the line, with the entry's `shop_id`. When the SKU does not resolve, the add returns 422 with the code `unknown_sku`.
+
+When `product` is down, rejects the call, gives any other answer than 200, or gives an entry for the SKU with no `shop_id` string, the add returns 502 with the code `product_unavailable`, because `cart` passes no `product` status through. A failed add leaves the Cart unchanged, and creates no Cart. `cart` logs each failed call once, at warning level, with the status or the transport error.
 
 The client keeps Req's default retries and timeouts. It retries these failures up to three times, after waits of about 1, 2 and 4 seconds:
 
@@ -43,11 +55,11 @@ The client keeps Req's default retries and timeouts. It retries these failures u
 
 A refused connection therefore takes about 7 seconds to give a 502. If each attempt ends in Req's 15-second receive timeout, the 502 takes about 67 seconds. The client does not retry other failures, such as a 400, a 401 or a host name that does not resolve.
 
-Creating a Cart and checkout do not call `product`, and the service starts and reports healthy without `product`.
+Checkout does not call `product`, and the service starts and reports healthy without `product`.
 
 ## Checkout publishes `purchase.submitted`
 
-Checkout, `POST /v1/carts/{id}/checkout`, publishes one `purchase.submitted` message to the `fennel.events` exchange, with the routing key `purchase.submitted`, and returns 202 with the fixed `purchase_id` only after the broker confirms it. The message is persistent JSON. It carries the event envelope that `contracts/events.md` defines, with the envelope `id` as its `message_id`. The `data` is fixed at this stage, whatever the cart: two lines from two shops and their shipping, copied from the `SkuBatch` and `ShippingQuote` examples in `contracts/product.openapi.yaml`.
+Checkout is a facade. `POST /v1/users/{user_id}/cart/checkout` reads no Cart and leaves the user's Cart, if any, unchanged, and answers the same for a user with no Cart. It publishes one `purchase.submitted` message to the `fennel.events` exchange, with the routing key `purchase.submitted`, and returns 202 with the fixed `purchase_id` only after the broker confirms it. The message is persistent JSON. It carries the event envelope that `contracts/events.md` defines, with the envelope `id` as its `message_id`. The `data` is fixed, whatever the Cart: two lines from two shops and their shipping, copied from the `SkuBatch` and `ShippingQuote` examples in `contracts/product.openapi.yaml`.
 
 Checkout fails with 502 and a JSON body whose `code` is `broker_unavailable` when `cart` gets no confirm from the broker in time. The causes are a nack, no confirm within the wait described below, a publish that fails, no connection to the broker, too long a wait behind earlier publishes, and a `Cart.Broker` process that is not running or exits during the call. `cart` does not retry the publish.
 
@@ -59,7 +71,7 @@ A 502 does not prove that the message did not reach the queue. The broker can ta
 
 The service starts and reports healthy without the broker. It connects in the background. After a failed attempt or a lost connection, it waits 2 seconds before the next attempt, and it keeps trying until a connection opens. It treats a lost channel as a lost connection. While there is no connection, checkout returns 502 at once, and does not wait for a reconnect.
 
-`cart` logs each failed publish and each lost connection once, at warning level, with the reason. If a publish fails, or the broker confirms it, after its checkout gave up waiting, `cart` logs one warning, and the line says so. In a run of failed connection attempts, `cart` logs only the first. Creating a Cart and adding a CartItem publish nothing.
+`cart` logs each failed publish and each lost connection once, at warning level, with the reason. If a publish fails, or the broker confirms it, after its checkout gave up waiting, `cart` logs one warning, and the line says so. In a run of failed connection attempts, `cart` logs only the first. The add publishes nothing.
 
 ## Testing
 

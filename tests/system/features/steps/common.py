@@ -31,11 +31,10 @@ def container_refused(context, service):
 
 
 def request(container: services.Container, kind: str) -> http.Reply:
-    """Sends the request KIND to CONTAINER: an add, which first creates the
-    cart it adds to, a health request, or a batch read."""
+    """Sends the request KIND to CONTAINER: an add to the cart of a new user,
+    a health request, or a batch read."""
     if kind == "an add":
-        base = container.base()
-        return services.add_item(base, services.new_cart(base))
+        return services.add_item(container.base(), services.new_user())
     if kind == "a health request":
         return http.call("GET", container.url("/healthz"), timeout=5)
     if kind == "a batch read":
