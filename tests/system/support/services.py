@@ -5,7 +5,8 @@ suite knows it has started."""
 import uuid
 from dataclasses import dataclass
 
-from support import broker, contracts, docker, http, settings
+from support import broker, checks, contracts, docker, http, settings
+from support.events import SkuBatch
 from support.watch import poll
 
 # The token the scenario's own product containers accept from the suite.
@@ -28,6 +29,33 @@ def shop_sku(shop: str) -> dict:
     """The SKU of shop SHOP, A or B, as product's SkuBatch example gives it."""
     batch = contracts.openapi_example("product.openapi.yaml", "SkuBatch")
     return batch["items"][SHOPS[shop]]
+
+
+def read_stock() -> http.Reply:
+    """GET /v1/skus:batchGet on the run's product for the SKU of each shop."""
+    ids = "&".join(f"sku_ids={shop_sku(s)['sku_id']}" for s in SHOPS)
+    return http.call(
+        "GET",
+        f"{settings.PRODUCT_URL}/v1/skus:batchGet?{ids}",
+        token=settings.PRODUCT_DEV_TOKEN,
+    )
+
+
+def stock(reply: http.Reply) -> dict[str, int]:
+    """The available quantity of the SKU of each shop in REPLY, by shop. It
+    fails unless the reply is 200 and holds each SKU once."""
+    checks.status(reply, 200)
+    items = reply.decode(SkuBatch).items
+    quantities = {}
+    for shop in SHOPS:
+        sku_id = shop_sku(shop)["sku_id"]
+        found = [item.available_quantity for item in items if item.sku_id == sku_id]
+        if len(found) != 1:
+            raise AssertionError(
+                f"the batch read holds the SKU {sku_id} {len(found)} times, want once; {reply.describe()}"
+            )
+        quantities[shop] = found[0]
+    return quantities
 
 
 def shop_lines(quantities: dict[str, int]) -> list[tuple[str, str, int]]:
@@ -70,7 +98,7 @@ def add_item(base: str, user_id: str) -> http.Reply:
 
 def add(base: str, user_id: str, sku_id: str, quantity: int) -> http.Reply:
     """Adds QUANTITY of the SKU SKU_ID to the cart of USER_ID."""
-    # The timeout covers the retries of cart's call to product, about 7 seconds.
+    # The timeout covers cart's call to product, which ends within 10 seconds.
     return http.call(
         "POST",
         f"{base}/v1/users/{user_id}/cart/items",
@@ -81,6 +109,8 @@ def add(base: str, user_id: str, sku_id: str, quantity: int) -> http.Reply:
 
 def checkout(base: str, user_id: str) -> http.Reply:
     """Checks out the cart of USER_ID."""
+    # The timeout covers cart's call to product and its publish, which end
+    # within about 16 seconds.
     return http.call("POST", f"{base}/v1/users/{user_id}/cart/checkout", timeout=30)
 
 

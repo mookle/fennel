@@ -14,10 +14,18 @@ defmodule Cart.UserCart do
   holds no lines. When two first adds race, one starts the process and the
   other adds to it.
 
-  The process lives until `cart` restarts, or until it exits. It is not
-  restarted after an abnormal exit, because a restart would bring it back
-  empty under the same name. The Cart is gone, and the user's next add starts
-  a new one.
+  Checkout runs inside the process, as one call (`checkout/1`), so the lines
+  it reads are the lines it submits. Calls to the process wait their turn, so
+  an add or a checkout made while a checkout runs waits for it to end. When
+  checkout succeeds, the process drops its name from the Registry, replies,
+  and stops with a normal exit, so the user has no Cart. An add that waited
+  behind it then starts the user's next Cart, and a checkout that waited
+  behind it finds no Cart. A checkout that fails leaves the Cart unchanged.
+
+  The process lives until `cart` restarts, until a checkout succeeds, or
+  until it exits. It is not restarted after an abnormal exit, because a
+  restart would bring it back empty under the same name. The Cart is gone,
+  and the user's next add starts a new one.
   """
 
   use GenServer, restart: :temporary
@@ -72,11 +80,15 @@ defmodule Cart.UserCart do
 
       {:error, {:already_started, pid}} ->
         try do
-          GenServer.call(pid, {:add, sku_id, line})
+          # No timeout: the add waits behind any checkout of the Cart, which
+          # ends within the bounds of its call to product and its publish.
+          GenServer.call(pid, {:add, sku_id, line}, :infinity)
         catch
-          # The process exited before it answered, and the Registry may still
-          # name it. The process is not restarted, so the Cart is gone, and
-          # the add starts a new one. A timeout leaves the process running.
+          # The process exited before it answered, after a checkout or for
+          # any other reason, and the Registry may still name it. The process
+          # is not restarted, so the Cart is gone, and the add starts a new
+          # one. A timeout would leave the process running with the add still
+          # to take, so it is never retried.
           :exit, {reason, _} when reason != :timeout and attempts > 1 ->
             start_or_add(user_id, sku_id, line, attempts - 1)
         end
@@ -105,9 +117,41 @@ defmodule Cart.UserCart do
 
       pid ->
         try do
-          GenServer.call(pid, :lines)
+          GenServer.call(pid, :lines, :infinity)
         catch
-          :exit, {:noproc, _} -> nil
+          :exit, {reason, _} when reason in [:noproc, :normal] -> nil
+        end
+    end
+  end
+
+  @doc """
+  Checks out the Cart of `user_id` with `Cart.Checkout.submit/2`, inside the
+  Cart's process.
+
+  Returns `{:ok, purchase_id}` once the broker confirms the event, and the
+  user then has no Cart. Returns `{:error, :cart_not_found}` when the user
+  has no Cart, or when the Cart is gone before its turn comes, as it is after
+  another checkout of it succeeds. Returns the `{:error, reason}` of
+  `Cart.Checkout.submit/2` otherwise, which leaves the Cart unchanged.
+  """
+  @spec checkout(String.t()) ::
+          {:ok, String.t()} | {:error, :cart_not_found | Cart.Checkout.error()}
+  def checkout(user_id) do
+    case whereis(user_id) do
+      nil ->
+        {:error, :cart_not_found}
+
+      pid ->
+        try do
+          # No timeout, so the router never gives up before the process
+          # answers. The process ends each checkout within the bounds of its
+          # call to product and its publish.
+          GenServer.call(pid, :checkout, :infinity)
+        catch
+          # The process exited before it answered, and is not restarted, so
+          # the user has no Cart. A timeout would leave the process running,
+          # so it is not a missing Cart.
+          :exit, {reason, _} when reason != :timeout -> {:error, :cart_not_found}
         end
     end
   end
@@ -116,26 +160,45 @@ defmodule Cart.UserCart do
   def start_link(opts) do
     user_id = Keyword.fetch!(opts, :user_id)
     line = Keyword.fetch!(opts, :line)
-    GenServer.start_link(__MODULE__, line, name: {:via, Registry, {@registry, user_id}})
+
+    GenServer.start_link(__MODULE__, {user_id, line},
+      name: {:via, Registry, {@registry, user_id}}
+    )
   end
 
   @impl true
-  def init({sku_id, line}), do: {:ok, %{sku_id => line}}
+  def init({user_id, {sku_id, line}}), do: {:ok, %{user_id: user_id, lines: %{sku_id => line}}}
 
   @impl true
-  def handle_call({:add, sku_id, line}, _from, lines) do
+  def handle_call({:add, sku_id, line}, _from, %{lines: lines} = state) do
     case lines do
       %{^sku_id => %{quantity: held}} ->
         line = %{line | quantity: held + line.quantity}
-        {:reply, {:ok, item(sku_id, line)}, Map.put(lines, sku_id, line)}
+        {:reply, {:ok, item(sku_id, line)}, put_line(state, sku_id, line)}
 
       _ when map_size(lines) >= @max_lines ->
-        {:reply, {:error, :cart_full}, lines}
+        {:reply, {:error, :cart_full}, state}
 
       _ ->
-        {:reply, {:ok, item(sku_id, line)}, Map.put(lines, sku_id, line)}
+        {:reply, {:ok, item(sku_id, line)}, put_line(state, sku_id, line)}
     end
   end
 
-  def handle_call(:lines, _from, lines), do: {:reply, lines, lines}
+  def handle_call(:lines, _from, state), do: {:reply, state.lines, state}
+
+  def handle_call(:checkout, _from, state) do
+    case Cart.Checkout.submit(state.user_id, state.lines) do
+      {:ok, _purchase_id} = reply ->
+        # The name goes before the reply, so the user has no Cart once the
+        # client has its 202, and the next add starts a new Cart rather than
+        # find this process.
+        Registry.unregister(@registry, state.user_id)
+        {:stop, :normal, reply, state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp put_line(state, sku_id, line), do: %{state | lines: Map.put(state.lines, sku_id, line)}
 end

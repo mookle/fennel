@@ -1,6 +1,8 @@
 """Steps about cart: its API, its containers, and the purchase.submitted it
 publishes on checkout."""
 
+from dataclasses import dataclass
+
 from behave import given, then, when
 
 from support import broker, checks, contracts, docker, scenario, services, settings
@@ -12,7 +14,7 @@ from support.events import (
     PurchaseSubmitted,
 )
 from support.payload import decode, decode_json
-from support.watch import StartingWith, expect_one, poll
+from support.watch import StartingWith, expect_none_before, expect_one, poll, wait_for
 
 # What cart logs when its call to product fails.
 PRODUCT_CALL_FAILED = "product batchGet failed"
@@ -45,14 +47,45 @@ def user_without_cart(context, name):
     context.users[name] = services.new_user()
 
 
+def add_to_cart(base: str, user_id: str, shop: str, quantity: int) -> None:
+    """Adds QUANTITY of shop SHOP's SKU to the cart of USER_ID, on the cart at
+    BASE, and checks that the cart then holds QUANTITY of it."""
+    sku = services.shop_sku(shop)
+    assert_item(services.add(base, user_id, sku["sku_id"], quantity), sku, quantity)
+
+
+def add_to_run_cart(context, user_id: str, shop: str, quantity: int) -> None:
+    """Adds QUANTITY of shop SHOP's SKU to the cart of USER_ID on the run's
+    cart, which holds none of it yet, and records the line."""
+    held = context.held.setdefault(user_id, {})
+    if shop in held:
+        raise AssertionError(f"the cart already holds shop {shop}'s SKU")
+    add_to_cart(settings.CART_URL, user_id, shop, quantity)
+    held[shop] = quantity
+
+
 @given("user {name}'s cart holds {quantity:d} of shop {shop}'s SKU")
 def user_with_cart(context, name, quantity, shop):
     context.users[name] = services.new_user()
-    sku = services.shop_sku(shop)
-    reply = services.add(
-        settings.CART_URL, context.users[name], sku["sku_id"], quantity
-    )
-    assert_item(reply, sku, quantity)
+    add_to_run_cart(context, context.users[name], shop, quantity)
+
+
+@given("user {name}'s cart also holds {quantity:d} of shop {shop}'s SKU")
+def user_cart_also(context, name, quantity, shop):
+    add_to_run_cart(context, user(context, name), shop, quantity)
+
+
+@given("user {name}'s cart on that container holds {quantity:d} of shop {shop}'s SKU")
+def user_with_cart_on_container(context, name, quantity, shop):
+    context.users[name] = services.new_user()
+    add_to_cart(base(context), context.users[name], shop, quantity)
+
+
+@given("user {name}'s cart holds more of shop {shop}'s SKU than product has available")
+def user_with_too_many(context, name, shop):
+    available = services.stock(services.read_stock())[shop]
+    context.users[name] = services.new_user()
+    add_to_run_cart(context, context.users[name], shop, available + 1)
 
 
 @when("a client adds {quantity:d} of shop {shop}'s SKU to user {name}'s cart")
@@ -167,16 +200,9 @@ def log_holds_no_token(context):
 # Checkout and purchase.submitted.
 
 
-@when("a client checks out a user's cart")
-def checks_out(context):
-    record(
-        context, "checkout", services.checkout(settings.CART_URL, services.new_user())
-    )
-
-
-@when("a client checks out a user's cart on that container")
-def checks_out_on_container(context):
-    record(context, "checkout", services.checkout(base(context), services.new_user()))
+@when("a client checks out user {name}'s cart on that container")
+def checks_out_user_on_container(context, name):
+    record(context, "checkout", services.checkout(base(context), user(context, name)))
 
 
 @when("a client checks out user {name}'s cart")
@@ -192,22 +218,6 @@ def checkout_replied(context):
     checks.status(reply, 202)
     context.purchase_id = reply.decode(CheckoutAccepted).purchase_id
     checks.uuidv7(context.purchase_id, "the purchase_id")
-
-
-@then(
-    "the checkout replies 202 with the purchase_id of cart's PurchaseSubmittedExample"
-)
-def checkout_replied_fixed(context):
-    reply = context.replies["checkout"]
-    checks.status(reply, 202)
-    checks.json_media_type(reply)
-    want = contracts.openapi_example("cart.openapi.yaml", "PurchaseSubmittedExample")[
-        "purchase_id"
-    ]
-    got = reply.decode(CheckoutAccepted).purchase_id
-    if got != want:
-        raise AssertionError(f"the purchase_id is {got!r}, want {want!r}")
-    context.purchase_id = want
 
 
 def purchase_data(message: broker.Message) -> PurchaseSubmitted:
@@ -256,47 +266,73 @@ def one_submitted(context):
     )
 
 
-@then("its lines match product's SkuBatch example")
-def lines_match(context):
-    batch = contracts.openapi_example("product.openapi.yaml", "SkuBatch")
+@then(
+    "its lines are the lines of user {name}'s cart, each with the fields of its SKU in product's SkuBatch example"
+)
+def lines_of_cart(context, name):
     want = []
-    for item in batch["items"]:
+    for shop, quantity in sorted(context.held[user(context, name)].items()):
+        sku = services.shop_sku(shop)
         line = {
-            "sku_id": item["sku_id"],
-            "shop_id": item["shop_id"],
-            "sku_code": item["sku_code"],
-            "name": item["name"],
-            "unit_price": item["price"]["amount"],
-            "currency": item["price"]["currency"],
+            "sku_id": sku["sku_id"],
+            "shop_id": sku["shop_id"],
+            "sku_code": sku["sku_code"],
+            "name": sku["name"],
+            "unit_price": sku["price"]["amount"],
+            "currency": sku["price"]["currency"],
+            "quantity": quantity,
         }
         # description is optional in both schemas: a line carries it when the
         # SKU has one, and not otherwise.
-        if "description" in item:
-            line["description"] = item["description"]
+        if "description" in sku:
+            line["description"] = sku["description"]
         want.append(line)
-    if not any("description" in line for line in want):
+    described = {"description" in line for line in want}
+    if described != {True, False}:
         raise AssertionError(
-            "no SKU in the SkuBatch example has a description, so the check proves nothing for it"
+            "the cart does not hold an SKU with a description and one without, "
+            "so the check proves nothing for description"
         )
     raw = decode_json(Envelope, context.submitted.body).data["lines"]
-    got = [{k: v for k, v in line.items() if k != "quantity"} for line in raw]
+    got = sorted(raw, key=lambda line: line["sku_id"])
+    want.sort(key=lambda line: line["sku_id"])
     if got != want:
         raise AssertionError(f"the lines are {got}, want {want}")
 
 
-@then("its shipping matches product's ShippingQuote example")
-def shipping_matches(context):
-    shipping = purchase_data(context.submitted).shipping
-    quote = contracts.openapi_example("product.openapi.yaml", "ShippingQuote")
+@then("its user_id is user {name}'s, and its delivery address is the placeholder")
+def user_and_address(context, name):
+    data = purchase_data(context.submitted)
+    if data.user_id != user(context, name):
+        raise AssertionError(
+            f"the user_id is {data.user_id!r}, want {user(context, name)!r}"
+        )
+    # The placeholder is the address of the example message in
+    # contracts/events.md.
+    want = contracts.event_example("purchase.submitted")["data"]["delivery_address"]
+    if data.delivery_address != want:
+        raise AssertionError(
+            f"the delivery address is {data.delivery_address}, want {want}"
+        )
+
+
+@then(
+    "its shipping is zero in the lines' currency, with one line for each SKU of the cart"
+)
+def shipping_zero(context):
+    data = purchase_data(context.submitted)
+    currencies = {line.currency for line in data.lines}
+    if len(currencies) != 1:
+        raise AssertionError(f"the lines carry the currencies {sorted(currencies)}")
     got = (
-        shipping.currency,
-        shipping.total,
-        [(line.sku_id, line.cost) for line in shipping.lines],
+        data.shipping.currency,
+        data.shipping.total,
+        sorted((line.sku_id, line.cost) for line in data.shipping.lines),
     )
     want = (
-        quote["total"]["currency"],
-        quote["total"]["amount"],
-        [(line["sku_id"], line["cost"]["amount"]) for line in quote["lines"]],
+        currencies.pop(),
+        "0.0000",
+        sorted((services.shop_sku(shop)["sku_id"], "0.0000") for shop in ("A", "B")),
     )
     if got != want:
         raise AssertionError(f"the shipping is {got}, want {want}")
@@ -316,23 +352,93 @@ def amounts(context):
 
 @when("a client adds an item to a user's cart")
 def adds_item(context):
-    record(context, "add", services.add_item(settings.CART_URL, services.new_user()))
+    context.users["the client's"] = services.new_user()
+    record(
+        context,
+        "add",
+        services.add_item(settings.CART_URL, context.users["the client's"]),
+    )
     checks.status(context.replies["add"], 201)
 
 
 @then(
-    "the only purchase.submitted the test queue receives is the one a later checkout publishes"
+    "the only purchase.submitted the test queue receives is the one a later checkout of the cart publishes"
 )
 def only_the_checkout(context):
-    # The control: a checkout publishes one purchase.submitted. Had the add
-    # published one too, the queue would receive two.
-    reply = services.checkout(settings.CART_URL, services.new_user())
+    # The control: a checkout of the cart publishes one purchase.submitted.
+    # Had the add published one too, the queue would receive two.
+    reply = services.checkout(settings.CART_URL, user(context, "the client's"))
     checks.status(reply, 202)
     expect_one(
         context.queues["purchase.submitted"],
         lambda m: m.routing_key == "purchase.submitted",
         "purchase.submitted",
     )
+
+
+@then(
+    "the next purchase.submitted the test queue receives has that purchase_id, and holds only {quantity:d} of shop {shop}'s SKU"
+)
+def next_submitted(context, quantity, shop):
+    # Every purchase.submitted a checkout before it published has already
+    # reached the test queue, so a publish by the checkout that replied 404
+    # would arrive first.
+    found = wait_for(
+        context.queues["purchase.submitted"],
+        lambda m: m.routing_key == "purchase.submitted",
+        "purchase.submitted",
+    )
+    data = purchase_data(found)
+    if data.purchase_id != context.purchase_id:
+        raise AssertionError(
+            f"the next purchase.submitted has the purchase_id {data.purchase_id}, "
+            f"want {context.purchase_id}"
+        )
+    sku_id = services.shop_sku(shop)["sku_id"]
+    got = [(line.sku_id, line.quantity) for line in data.lines]
+    if got != [(sku_id, quantity)]:
+        raise AssertionError(
+            f"the lines' SKU ids and quantities are {got}, want {[(sku_id, quantity)]}"
+        )
+
+
+@then(
+    "the test queue receives no purchase.submitted before the one a checkout of user {name}'s cart publishes"
+)
+def none_before_checkout(context, name):
+    # The control: a checkout of another cart, which reaches the test queue
+    # after anything the refused checkout published.
+    reply = services.checkout(settings.CART_URL, user(context, name))
+    checks.status(reply, 202)
+    purchase_id = reply.decode(CheckoutAccepted).purchase_id
+    checks.uuidv7(purchase_id, "the control's purchase_id")
+    expect_none_before(
+        context.queues["purchase.submitted"],
+        lambda m: (
+            m.routing_key == "purchase.submitted"
+            and purchase_data(m).purchase_id != purchase_id
+        ),
+        submitted(purchase_id),
+        "a purchase.submitted of the refused checkout",
+        f"the purchase.submitted of user {name}'s checkout",
+    )
+
+
+@dataclass(frozen=True)
+class ErrorDetails:
+    """An error reply whose details the step reads (contracts/cart.openapi.yaml,
+    Error)."""
+
+    details: list[str]
+
+
+@then("the checkout's details list only the id of shop {shop}'s SKU")
+def checkout_details(context, shop):
+    reply = context.replies["checkout"]
+    got = reply.decode(ErrorDetails).details
+    want = [services.shop_sku(shop)["sku_id"]]
+    if got != want:
+        raise AssertionError(f"the details are {got}, want {want}: {reply.text!r}")
 
 
 @then("the checkout's reply does not hold the container's broker password")
@@ -354,9 +460,10 @@ def checkout_works(context):
         scenario.amqp(context), settings.EVENTS_EXCHANGE, "purchase.submitted"
     )
     context.queues["purchase.submitted"] = queue
-    record(
-        context, "checkout", services.checkout(settings.CART_URL, services.new_user())
-    )
+    # A checkout needs a cart, which the user's first add creates.
+    user_id = services.new_user()
+    add_to_cart(settings.CART_URL, user_id, "A", services.ITEM_QUANTITY)
+    record(context, "checkout", services.checkout(settings.CART_URL, user_id))
     checkout_replied(context)
     one_submitted(context)
 

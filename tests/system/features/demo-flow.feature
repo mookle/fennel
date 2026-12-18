@@ -12,7 +12,7 @@ Feature: The demo flow
     When a client lists the catalogue
     Then the list replies 200 and holds the product of shop A's SKU and of shop B's SKU
 
-  @pending @017-outcome-2
+  @017-outcome-2
   Scenario: The Purchase holds the SKUs and quantities the buyer added
     Given a test queue bound to fennel.events with routing key purchase.submitted
     When a client adds 2 of shop A's SKU and 3 of shop B's SKU to a cart and checks it out

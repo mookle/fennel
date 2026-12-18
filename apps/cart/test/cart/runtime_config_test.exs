@@ -36,6 +36,13 @@ defmodule Cart.RuntimeConfigTest do
     assert cart[:amqp_url] == "amqp://cart:a-password@rabbitmq:5672"
   end
 
+  test "the release ends each call to product within 10 seconds" do
+    config = Path.expand("../../config/config.exs", __DIR__)
+    release = Config.Reader.merge(Config.Reader.read!(config, env: :prod), read(:prod, @all))
+
+    assert release[:cart][:product_deadline] == 10_000
+  end
+
   test "the test run needs none of the variables" do
     cart = read(:test, %{})[:cart]
 

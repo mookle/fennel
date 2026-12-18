@@ -19,11 +19,14 @@ info:
     leaves the Cart unchanged, and creates none. The add publishes nothing.
 
 
-    Checkout is still a facade. It reads no Cart and leaves any Cart
-    unchanged, for any user_id. It publishes one purchase.submitted event to
-    the message broker, with fixed data, and returns the same purchase_id
-    after the broker confirms the event. When the broker does not confirm
-    it, checkout returns 502. Checkout does not call product.
+    Checkout submits the user's Cart as a Purchase. It resolves the Cart's
+    lines with one call to the product service, checks the stock, and
+    publishes one purchase.submitted event to the message broker, with a copy
+    of each line. It returns a purchase_id of its own after the broker
+    confirms the event, and the user then has no Cart. A checkout that
+    returns anything else leaves the Cart unchanged. This build keeps no
+    Purchase beyond its event, gives every Purchase a zero shipping cost, and
+    puts a fixed placeholder in its delivery address.
 servers:
   - url: http://cart:4000/v1
     description: Base URL on the Compose network, where `cart` is the service name
@@ -44,12 +47,12 @@ paths:
         product when it is invalid. It reads the body as JSON whatever its
         Content-Type, and ignores any field other than sku_id and quantity.
         It then calls GET /skus:batchGet on the product service with the
-        sku_id alone. The SKU resolves when product answers 200 and its items
-        hold an entry with that sku_id. Only then does cart add the line to
-        the user's Cart, with the entry's shop_id, and create the Cart when
-        the user has none. When the Cart already holds the SKU, the add adds
-        the request's quantity to the line, and the line takes the shop_id
-        of this add's answer.
+        sku_id alone. The SKU resolves when product answers 200 with a usable
+        answer whose items hold an entry with that sku_id. Only then does
+        cart add the line to the user's Cart, with the entry's shop_id, and
+        create the Cart when the user has none. When the Cart already holds
+        the SKU, the add adds the request's quantity to the line, and the
+        line takes the shop_id of this add's answer.
 
 
         cart compares and stores the sku_id in lowercase. An add that fails,
@@ -87,9 +90,9 @@ paths:
                 notJson: { $ref: '#/components/examples/NotJson' }
         '422':
           description: >
-            The error code is unknown_sku when product answers 200 but its
-            items hold no entry with the sku_id, whether product lists the id
-            in missing or not. The error code is cart_full when the Cart
+            The error code is unknown_sku when product answers 200 with a
+            usable answer, but its items hold no entry with the sku_id,
+            whether product lists the id in missing or not. The error code is cart_full when the Cart
             holds 100 distinct SKUs and not this one. An add of an SKU the
             Cart already holds is never cart_full.
           content:
@@ -100,16 +103,28 @@ paths:
                 cartFull: { $ref: '#/components/examples/CartFull' }
         '502':
           description: >
-            The error code is product_unavailable. The call to product
+            The error code is product_unavailable when the call to product
             failed: product could not be reached, kept answering a server
-            error, or answered anything other than 200, or its entry for the
-            SKU holds no shop_id string. The body never passes on product's
-            status or answer.
+            error, answered anything other than 200, or gave no answer within
+            10 seconds.
+
+
+            The error code is product_bad_response when product answered 200
+            but its answer breaks the contract in a way cart cannot use: the
+            body has no items list, an element of items has no sku_id string,
+            one sku_id appears more than once in items, or the entry for the
+            SKU holds no shop_id string. The fields of an entry for any other
+            SKU are not read. cart checks the answer before it checks for
+            unknown_sku.
+
+
+            The body never passes on product's status or answer.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               examples:
-                default: { $ref: '#/components/examples/ProductUnavailable' }
+                productUnavailable: { $ref: '#/components/examples/ProductUnavailable' }
+                productBadResponse: { $ref: '#/components/examples/ProductBadResponse' }
 
   /users/{user_id}/cart/checkout:
     parameters:
@@ -118,36 +133,122 @@ paths:
       tags: [carts]
       summary: Check out the user's Cart and submit a Purchase
       description: >
-        Checkout is a facade. It takes no request body, reads no Cart, and
-        leaves the user's Cart, if any, unchanged. It answers the same for a
-        user with no Cart. It publishes one purchase.submitted event, whose
-        data is fixed, and waits for the broker to confirm it. It then
-        returns the same purchase_id on every call, for any user_id. When the
-        broker does not confirm the event in time, checkout returns 502.
+        Checkout takes no request body. It runs inside the process of the
+        user's Cart, so the lines it reads are the lines it submits, and an
+        add or a checkout made while it runs waits for it to end. It calls
+        GET /skus:batchGet on the product service once, with the sku_id of
+        every line of the Cart. It then checks, in this order, that product's
+        answer is usable, that product resolves every SKU, that the SKUs
+        carry one currency, and that no line holds more than its SKU's
+        available_quantity. A line that holds
+        exactly the available_quantity passes. Nothing holds the stock.
+
+
+        Checkout then generates a purchase_id, a lowercase UUIDv7, and
+        publishes one purchase.submitted event (contracts/events.md) with an
+        envelope id of its own. The event's user_id is the path's user_id.
+        Each of its lines takes its sku_id and quantity from the Cart, and
+        its shop_id, sku_code, name, description, unit_price and currency
+        from product's answer. A line has no description when product gives
+        none. The shipping is zero: its currency is the lines' currency, its
+        total is 0.0000, and each SKU's cost is 0.0000. The delivery address
+        is a fixed placeholder. Checkout waits for the broker to confirm the
+        event, and returns 202 only then. The user then has no Cart, and the
+        user's next add creates a new one.
+
+
+        A checkout that returns anything but 202 leaves the Cart unchanged,
+        and only a 502 broker_unavailable can follow a publish. A later
+        checkout of the same Cart generates a new purchase_id.
       responses:
         '202':
-          description: Accepted. The Purchase is submitted, and the per-shop orders follow asynchronously.
+          description: >
+            Accepted. The broker holds the purchase.submitted event, and the
+            per-shop orders follow asynchronously. The body's purchase_id
+            equals the event's purchase_id. The example's id is an example
+            only, and each checkout returns an id of its own.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PurchaseSubmitted' }
               examples:
                 default: { $ref: '#/components/examples/PurchaseSubmittedExample' }
-        '502':
+        '404':
           description: >
-            The error code is broker_unavailable. The broker did not confirm
-            the purchase.submitted event in time: it nacked it, or sent no
-            confirm within 5 seconds, or less when the checkout first waited
-            for an earlier publish. It also covers a checkout that waited too
-            long to publish at all, and a cart that holds no connection to
-            the broker, cannot publish on it, or is not running its broker
-            process. A 502 does not prove that the event missed the queue,
-            because the broker can take an event whose confirm comes too
-            late. cart does not retry the publish.
+            The error code is cart_not_found. The user has no Cart: the user
+            has made no successful add, or a checkout of the Cart has
+            succeeded since. Of two checkouts of one Cart made at the same
+            time, one succeeds and the other returns 404. cart makes no call
+            to product and publishes nothing.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               examples:
-                default: { $ref: '#/components/examples/BrokerUnavailable' }
+                default: { $ref: '#/components/examples/CartNotFound' }
+        '409':
+          description: >
+            The error code is insufficient_stock. A line holds more than the
+            available_quantity that product reports for its SKU, and details
+            lists the sku_id of each such line.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                default: { $ref: '#/components/examples/InsufficientStock' }
+        '422':
+          description: >
+            The error code is unknown_sku when product's items hold no entry
+            for an SKU of the Cart, whether product lists the id in missing
+            or not, and details lists each such sku_id. The error code is
+            mixed_currency when the SKUs carry more than one currency. When
+            both apply, the code is unknown_sku. Either takes precedence over
+            insufficient_stock, and a 502 product_bad_response takes
+            precedence over all three.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                unknownSku: { $ref: '#/components/examples/CheckoutUnknownSku' }
+                mixedCurrency: { $ref: '#/components/examples/MixedCurrency' }
+        '502':
+          description: >
+            The error code is product_unavailable when the call to product
+            failed: product could not be reached, answered anything other
+            than 200, or gave no answer within 10 seconds.
+
+
+            The error code is product_bad_response when product answered 200
+            but its answer breaks the contract in a way cart cannot use: the
+            body has no items list, an element of items has no sku_id string,
+            one sku_id appears more than once in items, or the entry for an
+            SKU of the Cart lacks a field that the event's line or the stock
+            check needs, or holds one of the wrong type. Those fields are
+            shop_id, sku_code, name, price with its amount and currency, and
+            available_quantity, and description when the entry holds one. The
+            fields of an entry for an SKU the Cart does not hold are not
+            read. cart checks the answer before any 409 or 422 that concerns
+            the Cart's lines.
+
+
+            The body never passes on product's status or answer.
+
+
+            The error code is broker_unavailable when the broker did not
+            confirm the purchase.submitted event in time: it nacked it, or
+            sent no confirm within 5 seconds, or less when the checkout first
+            waited for an earlier publish. It also covers a checkout that
+            waited too long to publish at all, and a cart that holds no
+            connection to the broker, cannot publish on it, or is not running
+            its broker process. A broker_unavailable does not prove that the
+            event missed the queue, because the broker can take an event
+            whose confirm comes too late. cart does not retry the publish,
+            and a retry of the checkout publishes a new purchase_id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                productUnavailable: { $ref: '#/components/examples/ProductUnavailable' }
+                productBadResponse: { $ref: '#/components/examples/ProductBadResponse' }
+                brokerUnavailable: { $ref: '#/components/examples/BrokerUnavailable' }
 
 components:
   parameters:
@@ -224,17 +325,46 @@ components:
       value:
         code: "cart_full"
         message: "The cart holds 100 SKUs, the most it can hold."
-    # The fixed purchase id the checkout facade returns. Cart.Checkout in
-    # apps/cart holds the same id.
     PurchaseSubmittedExample:
-      summary: The fixed purchase id
+      summary: A purchase id, as an example only
       value:
         purchase_id: "019e8a3c-7f14-7b92-8d05-6c1a9e3f2b57"
+    CartNotFound:
+      summary: The user has no Cart
+      value:
+        code: "cart_not_found"
+        message: "The user has no cart."
+    # The ids are those of product's SkuBatch example: the id it lists in
+    # missing, and the SKU it reports with an available_quantity of 0.
+    CheckoutUnknownSku:
+      summary: product does not resolve an SKU of the Cart
+      value:
+        code: "unknown_sku"
+        message: "The product service does not know an SKU in the cart."
+        details:
+          - "019dfdbc-4f70-75fd-9edf-f8c045786f4a"
+    MixedCurrency:
+      summary: The SKUs of the Cart carry more than one currency
+      value:
+        code: "mixed_currency"
+        message: "The SKUs in the cart carry more than one currency."
+    InsufficientStock:
+      summary: product reports less stock than the Cart holds of an SKU
+      value:
+        code: "insufficient_stock"
+        message: "The product service reports less stock than the cart holds of an SKU."
+        details:
+          - "019dfdbc-4f70-7952-bc65-165ee40433e7"
     ProductUnavailable:
       summary: The call to product failed
       value:
         code: "product_unavailable"
         message: "The product service is unavailable or rejected the request."
+    ProductBadResponse:
+      summary: product answered 200, but its answer breaks the contract
+      value:
+        code: "product_bad_response"
+        message: "The product service gave an answer that breaks its contract."
     BrokerUnavailable:
       summary: The broker did not confirm the purchase.submitted event in time
       value:

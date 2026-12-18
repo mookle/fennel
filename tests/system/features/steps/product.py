@@ -16,7 +16,7 @@ from support import (
     services,
     settings,
 )
-from support.events import ProductPage, SkuBatch
+from support.events import ProductPage
 from support.watch import poll
 
 QUEUE = "product.order.accepted"
@@ -175,37 +175,10 @@ def list_holds_products(context):
             )
 
 
-def read_stock() -> http.Reply:
-    """GET /v1/skus:batchGet for the SKU of each shop of the demo flow."""
-    ids = "&".join(f"sku_ids={services.shop_sku(s)['sku_id']}" for s in services.SHOPS)
-    return http.call(
-        "GET",
-        f"{settings.PRODUCT_URL}/v1/skus:batchGet?{ids}",
-        token=settings.PRODUCT_DEV_TOKEN,
-    )
-
-
-def stock(reply: http.Reply) -> dict[str, int]:
-    """The available quantity of the SKU of each shop in REPLY, by shop. It
-    fails unless the reply is 200 and holds each SKU once."""
-    checks.status(reply, 200)
-    items = reply.decode(SkuBatch).items
-    quantities = {}
-    for shop in services.SHOPS:
-        sku_id = services.shop_sku(shop)["sku_id"]
-        found = [item.available_quantity for item in items if item.sku_id == sku_id]
-        if len(found) != 1:
-            raise AssertionError(
-                f"the batch read holds the SKU {sku_id} {len(found)} times, want once; {reply.describe()}"
-            )
-        quantities[shop] = found[0]
-    return quantities
-
-
 def stock_is(want: dict[str, int]):
     def done(reply: http.Reply) -> bool:
         try:
-            return stock(reply) == want
+            return services.stock(reply) == want
         except AssertionError:
             return False
 
@@ -216,7 +189,7 @@ def stock_is(want: dict[str, int]):
     "the available quantity of shop A's SKU and of shop B's SKU, as product reports it"
 )
 def stock_before(context):
-    context.stock_before = stock(read_stock())
+    context.stock_before = services.stock(services.read_stock())
 
 
 @then("the available quantity of each SKU falls by the quantity ordered")
@@ -225,7 +198,9 @@ def stock_falls(context):
         shop: context.stock_before[shop] - context.added[shop]
         for shop in services.SHOPS
     }
-    got = stock(poll(read_stock, stock_is(want), settings.EVENT_TIMEOUT))
+    got = services.stock(
+        poll(services.read_stock, stock_is(want), settings.EVENT_TIMEOUT)
+    )
     if got != want:
         raise AssertionError(
             f"the available quantities are {got} after {settings.EVENT_TIMEOUT:g} seconds, "
@@ -234,7 +209,7 @@ def stock_falls(context):
     # A second decrement would show within the settle window.
     until = time.monotonic() + settings.SETTLE_WINDOW
     while time.monotonic() < until:
-        got = stock(read_stock())
+        got = services.stock(services.read_stock())
         if got != want:
             raise AssertionError(
                 f"the available quantities moved to {got} within the settle window of "

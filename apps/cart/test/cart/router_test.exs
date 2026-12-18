@@ -233,28 +233,39 @@ defmodule Cart.RouterTest do
     end
   end
 
-  describe "an add whose SKU's entry from product holds no shop_id" do
-    defp stub_product_without_shop(shop_id) do
-      [first | rest] = @sku_batch["items"]
+  describe "an add whose answer from product is unusable" do
+    # Each answer is the SkuBatch example with an entry removed, duplicated or
+    # changed. The add asks for the first entry's SKU.
+    @first hd(@sku_batch["items"])
+    @second Enum.at(@sku_batch["items"], 1)
 
-      first =
-        if shop_id == :absent,
-          do: Map.delete(first, "shop_id"),
-          else: %{first | "shop_id" => shop_id}
+    @unusable [
+      {"a body with no items list", Map.delete(@sku_batch, "items")},
+      {"items that are not a list", %{@sku_batch | "items" => @first}},
+      {"a body that is not a JSON object", @sku_batch["items"]},
+      {"an element of items with no sku_id",
+       Map.put(@sku_batch, "items", [@first, Map.delete(@second, "sku_id")])},
+      {"an element of items whose sku_id is a number",
+       Map.put(@sku_batch, "items", [@first, %{@second | "sku_id" => 42}])},
+      {"an element of items that is not an object",
+       Map.put(@sku_batch, "items", [@first, @second["sku_id"]])},
+      {"the SKU's sku_id twice in items",
+       Map.put(@sku_batch, "items", [@first, @second, @first])},
+      {"another sku_id twice in items", Map.put(@sku_batch, "items", [@first, @second, @second])},
+      {"the SKU's entry with no shop_id",
+       Map.put(@sku_batch, "items", [Map.delete(@first, "shop_id"), @second])},
+      {"the SKU's entry with a null shop_id",
+       Map.put(@sku_batch, "items", [%{@first | "shop_id" => nil}, @second])},
+      {"the SKU's entry with a shop_id that is a number",
+       Map.put(@sku_batch, "items", [%{@first | "shop_id" => 42}, @second])}
+    ]
 
-      stub_product(&Req.Test.json(&1, %{@sku_batch | "items" => [first | rest]}))
-    end
-
-    for {name, shop_id} <- [
-          {"no shop_id", :absent},
-          {"a null shop_id", nil},
-          {"a shop_id that is a number", 42}
-        ] do
-      test "replies 502 product_unavailable, and creates no cart, for #{name}" do
+    for {name, answer} <- @unusable do
+      test "replies 502 product_bad_response, and creates no cart, for #{name}" do
         user = new_user()
-        stub_product_without_shop(unquote(shop_id))
+        stub_product(&Req.Test.json(&1, unquote(Macro.escape(answer))))
 
-        assert_error(add(user, @sku_id, 2), 502, "product_unavailable")
+        assert_error(add(user, @sku_id, 2), 502, "product_bad_response")
         assert Cart.UserCart.whereis(user) == nil
       end
     end
@@ -264,10 +275,26 @@ defmodule Cart.RouterTest do
       stub_product_ok()
       add(user, @sku_id, 2)
 
-      stub_product_without_shop(:absent)
-      add(user, @sku_id, 1)
+      for {name, answer} <- @unusable do
+        stub_product(&Req.Test.json(&1, answer))
 
-      assert Cart.UserCart.lines(user) == held(%{@sku_id => 2})
+        assert_error(add(user, @sku_id, 1), 502, "product_bad_response")
+        assert Cart.UserCart.lines(user) == held(%{@sku_id => 2}), name
+      end
+    end
+
+    test "replies product_bad_response, not unknown_sku, for an SKU the answer lacks" do
+      stub_product(&Req.Test.json(&1, %{@sku_batch | "items" => [Map.delete(@second, "sku_id")]}))
+
+      assert_error(add(new_user(), @sku_id, 2), 502, "product_bad_response")
+    end
+
+    test "ignores the fields of an entry for another SKU" do
+      stub_product(
+        &Req.Test.json(&1, %{@sku_batch | "items" => [@first, Map.delete(@second, "shop_id")]})
+      )
+
+      assert_created(add(new_user(), @sku_id, 2), @sku_id, 2)
     end
   end
 
@@ -341,11 +368,9 @@ defmodule Cart.RouterTest do
 
     test "replies 422 unknown_sku for an id that product's items lack for any other reason" do
       for batch <- [
-            %{"items" => [], "missing" => []},
+            %{@sku_batch | "items" => [], "missing" => []},
             # items holds only an SKU other than the one asked for.
-            %{"items" => [hd(@sku_batch["items"])], "missing" => []},
-            %{"missing" => []},
-            %{}
+            %{@sku_batch | "items" => [hd(@sku_batch["items"])], "missing" => []}
           ] do
         stub_product(&Req.Test.json(&1, batch))
 
@@ -372,6 +397,9 @@ defmodule Cart.RouterTest do
         {"an unknown SKU", fn -> stub_product_ok() end, %{sku_id: @missing_id, quantity: 1}},
         {"a failed call to product",
          fn -> stub_product(&Req.Test.transport_error(&1, :econnrefused)) end,
+         %{sku_id: @sku_id, quantity: 1}},
+        {"an unusable answer from product",
+         fn -> stub_product(&Req.Test.json(&1, Map.delete(@sku_batch, "items"))) end,
          %{sku_id: @sku_id, quantity: 1}}
       ]
 
@@ -502,14 +530,27 @@ defmodule Cart.RouterTest do
       end
     end
 
-    test "replies 502 when product keeps answering 500, after Req's retries" do
+    test "replies 502 when product keeps answering 500, after the client's retries" do
       stub_product_reporting(&(&1 |> put_status(500) |> Req.Test.json(%{})))
 
       assert_product_unavailable(add(new_user()))
 
-      # Req's default: the first attempt and three retries.
-      for _ <- 1..4, do: assert_received({:product_request, _})
+      # The first attempt and two retries.
+      for _ <- 1..3, do: assert_received({:product_request, _})
       refute_received {:product_request, _}
+    end
+
+    test "replies 502 within the deadline when product never answers, and creates no cart" do
+      user = new_user()
+      deadline = Application.fetch_env!(:cart, :product_deadline)
+      stub_product(fn _conn -> Process.sleep(:infinity) end)
+
+      {micros, conn} = :timer.tc(fn -> add(user) end)
+
+      assert_product_unavailable(conn)
+      assert micros >= deadline * 1_000
+      assert micros < (deadline + 500) * 1_000
+      assert Cart.UserCart.whereis(user) == nil
     end
 
     test "does not retry a 400 or a 401" do
@@ -658,6 +699,10 @@ defmodule Cart.RouterTest do
       stub_product(&Req.Test.transport_error(&1, :econnrefused))
 
       assert body(add(new_user())) == Cart.CartContract.example!("ProductUnavailable")
+
+      stub_product(&Req.Test.json(&1, Map.delete(@sku_batch, "items")))
+
+      assert body(add(new_user())) == Cart.CartContract.example!("ProductBadResponse")
 
       stub_product_resolves_any()
       full = new_user()

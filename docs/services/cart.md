@@ -50,6 +50,10 @@ Checkout is a stateless procedure, not a store. It is the move from intent to ob
 5. Publish one **`purchase.submitted`** event. One message carries the whole Purchase, and each line carries its `shop_id`. Gate the success response on the broker publisher confirm.
 6. Stop the cart process.
 
+This build runs steps 1, 2, 5 and 6, and generates the `purchase_id` of step 4. It defers three things, each to its roadmap item. Step 3, the shipping quote, is item 34, and until then the event's shipping is zero, in the lines' one currency. Step 4's persisting of the Purchase and deleting of the cart row is item 32, and until then a Purchase exists only as its event. The delivery address is item 39, and until then the event carries a fixed placeholder.
+
+Steps 1 and 2 also refuse a cart whose SKUs carry more than one currency, because the zero shipping needs one. Checkout runs inside the cart's process, so the lines it reads are the lines it submits. `apps/cart/README.md` describes the replies and the timing.
+
 The buyer gets "purchase submitted" and the `purchase_id`. The per-shop orders are created and accepted asynchronously.
 
 Submission is producer-agnostic by design. A future bespoke or custom-order front end can publish `purchase.submitted` without a cart (ADR-0013).

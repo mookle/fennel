@@ -26,7 +26,8 @@ Feature: Resilience
 
   @016-outcome-11 @016-outcome-14
   Scenario Outline: <service> resumes its work after the broker closes its connections, without a restart
-    Given <service> is connected to the broker
+    Given product resolves SKUs
+    And <service> is connected to the broker
     When the broker closes <service>'s connections
     Then <service> opens new connections to the broker, without a restart
     And <work>

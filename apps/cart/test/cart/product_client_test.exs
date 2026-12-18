@@ -61,4 +61,16 @@ defmodule Cart.ProductClientTest do
     assert line =~ "connection refused"
     refute log =~ @token
   end
+
+  test "a call whose task exits fails, and logs once without the token" do
+    stub_product(fn _conn -> exit(:boom) end)
+
+    log =
+      capture_log([level: :warning], fn ->
+        assert {:error, {:exit, _reason}} = Cart.ProductClient.batch_get([@sku_id])
+      end)
+
+    assert [_line] = Enum.filter(failure_lines(log), &(&1 =~ "the call exited"))
+    refute log =~ @token
+  end
 end

@@ -21,28 +21,38 @@ defmodule Cart.Router do
   creates the Cart, and a failed add creates none. When `product` does not
   resolve the SKU, the add answers 422 `unknown_sku`. When the Cart already
   holds `Cart.UserCart.max_lines/0` distinct SKUs and not this one, it answers
-  422 `cart_full`. When the call to `product` fails, or its entry for the SKU
-  holds no `shop_id`, it answers 502 `product_unavailable`. A failed add leaves the Cart unchanged.
+  422 `cart_full`. When the call to `product` fails, it answers 502
+  `product_unavailable`. When `product` answers 200 but its answer is
+  unusable, as `Cart.ProductClient.resolve_all/2` defines it, with `shop_id`
+  the one field the add needs, it answers 502 `product_bad_response`, before
+  it checks for `unknown_sku`. A failed add leaves the Cart unchanged.
 
-  Checkout, `POST /v1/users/{user_id}/cart/checkout`, is still a facade. It
-  reads no Cart and leaves any Cart unchanged, for any `user_id`. It publishes
-  one `purchase.submitted` event to the `fennel.events` exchange through
-  `Cart.Checkout`, with fixed `data`, waits for the broker's confirm, and only
-  then returns 202 with the fixed `purchase_id`. When the broker nacks the
-  message, sends no confirm within 5 seconds, or `cart` holds no connection to
-  it, checkout fails with 502 and the error code `broker_unavailable`.
-  `Cart.Broker` holds the connection, and reads the broker URL from
-  `FENNEL_CART_AMQP_URL` in the release. Checkout does not call `product`, and
-  the add publishes nothing.
+  Checkout, `POST /v1/users/{user_id}/cart/checkout`, takes no body, and
+  checks out the user's Cart inside its process, through
+  `Cart.UserCart.checkout/1` and `Cart.Checkout`. It resolves the Cart's lines
+  with one call to `GET /skus:batchGet` on `product`, checks the stock, and
+  publishes one `purchase.submitted` event to the `fennel.events` exchange.
+  It replies 202 with the `purchase_id` only after the broker confirms the
+  event, and the user then has no Cart. It replies 404 `cart_not_found` when
+  the user has no Cart, 422 `unknown_sku` when `product` does not resolve an
+  SKU of the Cart, 422 `mixed_currency` when the SKUs carry more than one
+  currency, and 409 `insufficient_stock` when `product` reports less stock
+  than a line holds. `details` lists the `sku_id` of each SKU an
+  `unknown_sku` or `insufficient_stock` concerns. It replies 502
+  `product_unavailable` when the call to `product` fails, and 502
+  `product_bad_response` when `product` answers 200 but its answer is
+  unusable, which it checks before any refusal that concerns the Cart. When
+  the broker nacks the event, sends no confirm within 5 seconds, or `cart`
+  holds no connection to it, checkout replies 502 `broker_unavailable`. `Cart.Broker` holds the connection, and reads the
+  broker URL from `FENNEL_CART_AMQP_URL` in the release. A checkout that
+  replies anything but 202 leaves the Cart unchanged, and only a
+  `broker_unavailable` can follow a publish. The add publishes nothing.
   """
 
   use Plug.Router
 
   plug(:match)
   plug(:dispatch)
-
-  @doc "The purchase id that checkout returns."
-  def purchase_id, do: Cart.Checkout.purchase_id()
 
   get "/healthz" do
     send_json(conn, 200, %{status: "ok"})
@@ -63,12 +73,47 @@ defmodule Cart.Router do
     end
   end
 
-  post "/v1/users/:_user_id/cart/checkout" do
-    case Cart.Checkout.submit() do
+  post "/v1/users/:user_id/cart/checkout" do
+    case Cart.UserCart.checkout(user_id) do
       {:ok, purchase_id} ->
         send_json(conn, 202, %{purchase_id: purchase_id})
 
-      {:error, _reason} ->
+      {:error, :cart_not_found} ->
+        send_error(conn, 404, "cart_not_found", "The user has no cart.")
+
+      {:error, {:unknown_sku, sku_ids}} ->
+        send_error(
+          conn,
+          422,
+          "unknown_sku",
+          "The product service does not know an SKU in the cart.",
+          sku_ids
+        )
+
+      {:error, :mixed_currency} ->
+        send_error(
+          conn,
+          422,
+          "mixed_currency",
+          "The SKUs in the cart carry more than one currency."
+        )
+
+      {:error, {:insufficient_stock, sku_ids}} ->
+        send_error(
+          conn,
+          409,
+          "insufficient_stock",
+          "The product service reports less stock than the cart holds of an SKU.",
+          sku_ids
+        )
+
+      {:error, :product_unavailable} ->
+        send_product_unavailable(conn)
+
+      {:error, :product_bad_response} ->
+        send_product_bad_response(conn)
+
+      {:error, :broker_unavailable} ->
         send_error(
           conn,
           502,
@@ -99,13 +144,11 @@ defmodule Cart.Router do
       {:product, {:error, :unknown_sku}} ->
         send_error(conn, 422, "unknown_sku", "The product service does not know the SKU.")
 
+      {:product, {:error, :bad_response}} ->
+        send_product_bad_response(conn)
+
       {:product, {:error, _reason}} ->
-        send_error(
-          conn,
-          502,
-          "product_unavailable",
-          "The product service is unavailable or rejected the request."
-        )
+        send_product_unavailable(conn)
 
       {:error, :cart_full} ->
         send_error(
@@ -115,6 +158,24 @@ defmodule Cart.Router do
           "The cart holds #{Cart.UserCart.max_lines()} SKUs, the most it can hold."
         )
     end
+  end
+
+  defp send_product_unavailable(conn) do
+    send_error(
+      conn,
+      502,
+      "product_unavailable",
+      "The product service is unavailable or rejected the request."
+    )
+  end
+
+  defp send_product_bad_response(conn) do
+    send_error(
+      conn,
+      502,
+      "product_bad_response",
+      "The product service gave an answer that breaks its contract."
+    )
   end
 
   defp send_error(conn, status, code, message, details \\ nil) do

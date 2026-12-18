@@ -16,6 +16,9 @@ def begin(context) -> None:
     # The user id behind each user the scenario names, each of its own
     # (support/services.py, new_user).
     context.users = {}
+    # The quantity of each shop's SKU that the run's cart holds for each
+    # user id, as the scenario's adds left it (features/steps/cart.py).
+    context.held = {}
     context.queues = {}
     context.amqp = None
 
