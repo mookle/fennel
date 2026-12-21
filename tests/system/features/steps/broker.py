@@ -44,6 +44,31 @@ def no_ids() -> tuple[str, str | None]:
     return json.dumps(message), None
 
 
+def accepted_no_lines() -> tuple[str, str | None]:
+    message = messages.order_accepted()
+    del message["data"]["lines"]
+    return json.dumps(message), None
+
+
+def accepted_quantity_zero() -> tuple[str, str | None]:
+    message = messages.order_accepted()
+    message["data"]["lines"][0]["quantity"] = 0
+    return json.dumps(message), None
+
+
+def accepted_sku_twice() -> tuple[str, str | None]:
+    message = messages.order_accepted()
+    lines = message["data"]["lines"]
+    lines.append(dict(lines[0], quantity=lines[0]["quantity"] + 1))
+    return json.dumps(message), None
+
+
+def accepted_order_id_not_uuid() -> tuple[str, str | None]:
+    message = messages.order_accepted()
+    message["data"]["order_id"] = f"order-{uuid.uuid4().hex}"
+    return json.dumps(message), None
+
+
 # Each message a service cannot handle: its body, unique to the scenario, and
 # the purchase_id it carries, if any.
 UNHANDLED = {
@@ -52,6 +77,10 @@ UNHANDLED = {
     "a purchase.submitted with no lines": no_lines,
     "a purchase.submitted whose line has no shop_id": line_without_shop,
     "an order.accepted with no order_id or purchase_id": no_ids,
+    "an order.accepted with no lines": accepted_no_lines,
+    "an order.accepted whose line has a quantity of 0": accepted_quantity_zero,
+    "an order.accepted whose lines name one sku_id twice": accepted_sku_twice,
+    "an order.accepted whose order_id is not a UUID": accepted_order_id_not_uuid,
 }
 
 

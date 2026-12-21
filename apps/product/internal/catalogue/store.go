@@ -205,12 +205,15 @@ func (s *Store) Products(ctx context.Context, f Filter) (Page, error) {
 //
 // The price takes the product's currency (ADR-0028, ADR-0032). The stock is
 // a LEFT JOIN, so an SKU with no sku_stock row still resolves, with nothing
-// available. The product's status plays no part: an SKU resolves whatever
-// the status of its product.
+// available. The stored stock falls below zero when shops accept more than
+// it held (ADR-0005), and the read reports that as nothing available,
+// because the contract's available_quantity has a minimum of 0. The
+// product's status plays no part: an SKU resolves whatever the status of
+// its product.
 const skusQuery = `
 SELECT s.id, s.product_id, p.shop_id, c.code, p.name, p.description,
        (s.price, p.currency)::money_value,
-       COALESCE(st.available_quantity, 0)
+       GREATEST(COALESCE(st.available_quantity, 0), 0)
   FROM skus s
   JOIN products p ON p.id = s.product_id
   JOIN sku_codes c ON c.id = s.sku_code_id

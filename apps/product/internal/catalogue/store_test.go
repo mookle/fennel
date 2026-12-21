@@ -36,6 +36,7 @@ const (
 	oakSpoonSku      = "0194f300-0003-7000-8000-000000000003"
 	beeswaxCandleSku = "0194f300-0004-7000-8000-000000000004"
 	slateCoasterSku  = "0194f300-0006-7000-8000-000000000006"
+	clayMugSku       = "0194f300-0007-7000-8000-000000000007"
 )
 
 // fixtureDB reads the fixture schema. TestMain opens it, and it stays nil
@@ -552,17 +553,45 @@ func TestResolveSkusReadsNoStockRowAsZero(t *testing.T) {
 	}
 }
 
+func TestResolveSkusReadsAStockBelowZeroAsZero(t *testing.T) {
+	// The clay mug's stock row holds -3. The control, the oak spoon's, holds
+	// a quantity above zero, which the read reports as it is.
+	store := openStore(t)
+
+	got := resolve(t, store, clayMugSku, oakSpoonSku)
+	mug, ok := got[clayMugSku]
+	if !ok {
+		t.Fatal("the SKU whose stock is below zero did not resolve")
+	}
+	if mug.AvailableQuantity != 0 {
+		t.Errorf("available_quantity = %d, want 0", mug.AvailableQuantity)
+	}
+	if q := got[oakSpoonSku].AvailableQuantity; q != 12 {
+		t.Errorf("the control's available_quantity = %d, want 12", q)
+	}
+
+	// The stored value stays below zero: the read changes nothing.
+	var stored int
+	if err := fixtureDB.QueryRowContext(t.Context(),
+		`SELECT available_quantity FROM sku_stock WHERE sku_id = $1`, clayMugSku).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != -3 {
+		t.Errorf("the stored stock is %d, want -3", stored)
+	}
+}
+
 func TestResolveSkusResolvesAHundredIDs(t *testing.T) {
 	// The contract's largest batch, with every fixture SKU among 96 ids
 	// that name nothing.
 	store := openStore(t)
 
-	ids := []string{copperRingSku, oakSpoonSku, beeswaxCandleSku, slateCoasterSku}
+	ids := []string{copperRingSku, oakSpoonSku, beeswaxCandleSku, slateCoasterSku, clayMugSku}
 	for len(ids) < 100 {
 		ids = append(ids, uuid.NewString())
 	}
 	got := resolve(t, store, ids...)
-	want := []string{copperRingSku, oakSpoonSku, beeswaxCandleSku, slateCoasterSku}
+	want := []string{copperRingSku, oakSpoonSku, beeswaxCandleSku, slateCoasterSku, clayMugSku}
 	slices.Sort(want)
 	if !slices.Equal(keys(got), want) {
 		t.Errorf("ResolveSkus gave %v, want %v", keys(got), want)

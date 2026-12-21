@@ -247,9 +247,19 @@ One complete message, for the `shop_42` Order of the `purchase.submitted` exampl
 
 #### Consumer behaviour (`product`)
 
-1. Look up `order_id` in `processed_events`. If it is present, ack and stop.
-2. In one transaction, decrement `sku_stock.available_quantity` by `quantity` for each line, and record `order_id` in `processed_events`.
-3. Ack.
+1. Check the message. `product` makes these checks in this order, and stops at the first that fails:
+   1. The body is a JSON envelope whose `type` is the string `order.accepted`.
+   2. `data` is present, and is an object. Its `order_id` and `purchase_id`, where present, are strings.
+   3. `data.order_id` is present, and is a UUID in its hyphenated lowercase form, as in the example above. Capitals, braces and a `urn:uuid:` prefix fail. The UUID version is not checked.
+   4. `data.purchase_id` is present.
+   5. `data.lines` is present, is an array, and has at least one entry.
+   6. Each entry of `lines`, from the first, is an object whose `sku_id` is present and is a UUID in its hyphenated lowercase form, and whose `quantity` is present and is an integer from 1 to 2147483647, the range of the stock column. The `quantity` is a bare JSON number with no decimal point and no exponent, so `2.0`, `1e2` and `"2"` fail.
+   7. No `sku_id` appears on more than one line.
 
-The decrement is unconditional. There is no reservation and no hold, so stock can go negative when two checkouts compete for the last unit. This build accepts the oversell (ADR-0005).
+   A field whose value is `null` counts as absent. `product` checks nothing else. It checks only the fields it reads, so it ignores `id`, `occurred_at`, `version`, `shop_id`, `accepted_at`, the format of `purchase_id` and any unknown key. Checks 3, 6 and 7 are stricter than the schema above. Reject a message that fails without requeue, so the broker dead-letters it.
+2. In one transaction, record `order_id` in `processed_events`. If the row is there already, the Order is a repeat: store nothing, and go to step 4.
+3. In the same transaction, decrement `sku_stock.available_quantity` by `quantity` for each line. When the SKU has no `sku_stock` row, create one at minus `quantity`. When the SKU does not exist, skip the line with a warning, and decrement the other lines. Either every row commits or none does.
+4. Ack once the transaction commits, a repeat's included. When a write fails, reject the message with a requeue, so the broker delivers it again.
+
+The decrement is unconditional. There is no reservation and no hold, so stock can go negative when two checkouts compete for the last unit. This build accepts the oversell (ADR-0005). The stored stock keeps its value below zero, so the oversell stays on record, and `GET /v1/skus:batchGet` reports such an SKU's `available_quantity` as 0.
 

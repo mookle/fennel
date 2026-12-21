@@ -27,7 +27,7 @@ Feature: The demo flow
     Then exactly one order.accepted for each of the two shops carries that purchase_id
     And each carries the SKU ids and quantities the client added for its shop
 
-  @pending @017-outcome-4
+  @017-outcome-4
   Scenario: The stock of each SKU falls by the quantity ordered
     Given the available quantity of shop A's SKU and of shop B's SKU, as product reports it
     When a client adds 2 of shop A's SKU and 3 of shop B's SKU to a cart and checks it out

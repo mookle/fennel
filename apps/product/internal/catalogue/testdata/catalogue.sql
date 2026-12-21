@@ -27,7 +27,9 @@ INSERT INTO products (id, shop_id, name, description, currency, base_price, crea
     ('0194f000-0005-7000-8000-000000000005', 'shop-thistle', 'Silver cuff',
      'A wide silver cuff. No SKUs.',   'GBP',    NULL, '2026-01-09 10:00:00+00', '2026-01-09 10:00:00+00'),
     ('0194f000-0006-7000-8000-000000000006', 'shop-bramble', 'Slate coaster',
-     'A slate coaster. No labels.',    'EUR', 12.0000, '2026-01-10 10:00:00+00', '2026-01-10 10:00:00+00');
+     'A slate coaster. No labels.',    'EUR', 12.0000, '2026-01-10 10:00:00+00', '2026-01-10 10:00:00+00'),
+    ('0194f000-0007-7000-8000-000000000007', 'shop-bramble', 'Clay mug',
+     'A thrown clay mug. Oversold.',   'EUR',  8.0000, '2026-01-11 10:00:00+00', '2026-01-11 10:00:00+00');
 
 INSERT INTO product_labels (product_id, label_id) VALUES
     ('0194f000-0001-7000-8000-000000000001', '0194f100-0001-7000-8000-000000000001'),
@@ -52,19 +54,25 @@ INSERT INTO product_status_history (product_id, status, reason, created_at) VALU
     ('0194f000-0004-7000-8000-000000000004', 'hidden',     'The shop is on holiday.', '2026-01-08 12:00:00+00'),
     ('0194f000-0005-7000-8000-000000000005', 'incomplete', NULL, '2026-01-09 10:00:00+00'),
     ('0194f000-0006-7000-8000-000000000006', 'incomplete', NULL, '2026-01-10 10:00:00+00'),
-    ('0194f000-0006-7000-8000-000000000006', 'active',     NULL, '2026-01-10 11:00:00+00');
+    ('0194f000-0006-7000-8000-000000000006', 'active',     NULL, '2026-01-10 11:00:00+00'),
+    ('0194f000-0007-7000-8000-000000000007', 'incomplete', NULL, '2026-01-11 10:00:00+00'),
+    ('0194f000-0007-7000-8000-000000000007', 'active',     NULL, '2026-01-11 11:00:00+00'),
+    ('0194f000-0007-7000-8000-000000000007', 'archived',   NULL, '2026-01-11 12:00:00+00');
 
 
 -- One SKU for each product but the silver cuff, because a product with no
 -- attributes carries at most one. Each code allocation holds the shop_id of
--- its SKU's product (ADR-0026). The beeswax candle's product is hidden, and
--- the slate coaster's SKU has no stock row.
+-- its SKU's product (ADR-0026). The beeswax candle's product is hidden, the
+-- slate coaster's SKU has no stock row, and the clay mug's stock is below
+-- zero, as an oversell leaves it (ADR-0005). The clay mug's product is
+-- archived, so no catalogue page a test reads holds it.
 INSERT INTO sku_codes (shop_id, code) VALUES
     ('shop-thistle', 'CR-01'),
     ('shop-thistle', 'LA-01'),
     ('shop-bramble', 'OS-01'),
     ('shop-bramble', 'BC-01'),
-    ('shop-bramble', 'SC-01');
+    ('shop-bramble', 'SC-01'),
+    ('shop-bramble', 'CM-01');
 
 INSERT INTO skus (id, product_id, sku_code_id, price, created_at, updated_at) VALUES
     ('0194f300-0001-7000-8000-000000000001', '0194f000-0001-7000-8000-000000000001',
@@ -81,10 +89,14 @@ INSERT INTO skus (id, product_id, sku_code_id, price, created_at, updated_at) VA
      6.0000, '2026-01-08 10:30:00+00', '2026-01-08 10:30:00+00'),
     ('0194f300-0006-7000-8000-000000000006', '0194f000-0006-7000-8000-000000000006',
      (SELECT id FROM sku_codes WHERE shop_id = 'shop-bramble' AND code = 'SC-01'),
-     12.0000, '2026-01-10 10:30:00+00', '2026-01-10 10:30:00+00');
+     12.0000, '2026-01-10 10:30:00+00', '2026-01-10 10:30:00+00'),
+    ('0194f300-0007-7000-8000-000000000007', '0194f000-0007-7000-8000-000000000007',
+     (SELECT id FROM sku_codes WHERE shop_id = 'shop-bramble' AND code = 'CM-01'),
+     8.0000, '2026-01-11 10:30:00+00', '2026-01-11 10:30:00+00');
 
 INSERT INTO sku_stock (sku_id, available_quantity, created_at, updated_at) VALUES
     ('0194f300-0001-7000-8000-000000000001', 5, '2026-01-05 10:30:00+00', '2026-01-05 10:30:00+00'),
     ('0194f300-0002-7000-8000-000000000002', 0, '2026-01-06 10:00:00+00', '2026-01-06 10:00:00+00'),
     ('0194f300-0003-7000-8000-000000000003', 12, '2026-01-07 10:30:00+00', '2026-01-07 10:30:00+00'),
-    ('0194f300-0004-7000-8000-000000000004', 7, '2026-01-08 10:30:00+00', '2026-01-08 10:30:00+00');
+    ('0194f300-0004-7000-8000-000000000004', 7, '2026-01-08 10:30:00+00', '2026-01-08 10:30:00+00'),
+    ('0194f300-0007-7000-8000-000000000007', -3, '2026-01-11 10:30:00+00', '2026-01-11 10:30:00+00');

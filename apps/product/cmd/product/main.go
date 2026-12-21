@@ -1,5 +1,6 @@
 // Command product serves the product catalogue over REST, and consumes the
-// order.accepted events from RabbitMQ.
+// order.accepted events from RabbitMQ, each of which lowers the stock of its
+// Order's SKUs.
 //
 // It reads its configuration from the environment, migrates its own
 // database, seeds it when FENNEL_PRODUCT_SEED is true, and serves until
@@ -27,6 +28,7 @@ import (
 	"github.com/mookle/fennel/apps/product/internal/catalogue"
 	"github.com/mookle/fennel/apps/product/internal/consumer"
 	"github.com/mookle/fennel/apps/product/internal/httpapi"
+	"github.com/mookle/fennel/apps/product/internal/inventory"
 	"github.com/mookle/fennel/apps/product/migrations"
 	"github.com/mookle/fennel/apps/product/seeds"
 )
@@ -39,7 +41,8 @@ const (
 
 	// shutdownTimeout bounds the drain and the stop of the consumer, which
 	// run side by side. Compose sends SIGKILL ten seconds after SIGTERM by
-	// default, so both finish inside that.
+	// default, so both finish inside that. The consumer's message in hand
+	// has 5 seconds of its own (internal/consumer), which fit inside this.
 	shutdownTimeout = 8 * time.Second
 )
 
@@ -96,7 +99,7 @@ func run() error {
 	consumed := make(chan struct{})
 	go func() {
 		defer close(consumed)
-		consumer.New(cfg.AMQPURL, slog.Default()).Run(consumeCtx)
+		consumer.New(cfg.AMQPURL, inventory.NewStore(db), slog.Default()).Run(consumeCtx)
 	}()
 
 	serveErr := make(chan error, 1)

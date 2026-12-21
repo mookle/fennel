@@ -1,5 +1,6 @@
 // Package consumer takes the order.accepted events that order publishes off
-// product's queue on RabbitMQ, and handles each one.
+// product's queue on RabbitMQ, checks each one, and applies each valid one
+// to the stock through Stock.
 //
 // The consumer connects in the background, so product starts and serves
 // while the broker is down. It holds one connection, one channel and one
@@ -49,14 +50,16 @@ const (
 type Consumer struct {
 	url               string
 	password          string
+	stock             Stock
 	log               *slog.Logger
 	reconnectInterval time.Duration
 }
 
 // New returns a consumer that connects to the broker at url, an AMQP URL
-// with the credentials, and logs to log.
-func New(url string, log *slog.Logger) *Consumer {
-	c := &Consumer{url: url, log: log, reconnectInterval: defaultReconnectInterval}
+// with the credentials, applies each valid message to stock, and logs to
+// log.
+func New(url string, stock Stock, log *slog.Logger) *Consumer {
+	c := &Consumer{url: url, stock: stock, log: log, reconnectInterval: defaultReconnectInterval}
 	if uri, err := amqp.ParseURI(url); err == nil {
 		c.password = uri.Password
 	}

@@ -86,3 +86,4 @@ Replace one facade at a time, and keep CI green throughout. When a build-out mak
 38. Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Rule 18 should say so.
 39. Let the buyer set the delivery address on the cart through the API, and carry it on `purchase.submitted` in place of the fixed placeholder.
 40. Serve the cart at `/v1/me/cart`, with the user taken from the buyer's token, once buyer auth exists.
+41. Investigate more Order states, such as a paused Order that waits for the buyer's consent before the shop commits, for example when an SKU of the Purchase no longer exists. `order` never reads `product` (ADR-0004), so a pause needs a way for `order` to learn that an SKU is gone.

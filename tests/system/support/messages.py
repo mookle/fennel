@@ -54,3 +54,13 @@ def order_accepted() -> dict[str, Any]:
     message["data"]["order_id"] = new_id()
     message["data"]["purchase_id"] = new_id()
     return message
+
+
+def order_accepted_with(lines: list[tuple[str, int]]) -> dict[str, Any]:
+    """The order.accepted example, with a new envelope id, order_id and
+    purchase_id, and LINES as its lines, each an sku_id and a quantity."""
+    message = order_accepted()
+    message["data"]["lines"] = [
+        {"sku_id": sku_id, "quantity": quantity} for sku_id, quantity in lines
+    ]
+    return message

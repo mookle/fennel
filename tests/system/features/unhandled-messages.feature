@@ -19,6 +19,14 @@ Feature: Unhandled messages
       | order   | a purchase.submitted with no lines             | purchase.submitted | order.purchase.submitted.dead-letter |
       | order   | a purchase.submitted whose line has no shop_id | purchase.submitted | order.purchase.submitted.dead-letter |
 
+    @022-outcome-11
+    Examples: an order.accepted that is not valid
+      | service | message                                             | routing key    | dead-letter queue                  |
+      | product | an order.accepted with no lines                     | order.accepted | product.order.accepted.dead-letter |
+      | product | an order.accepted whose line has a quantity of 0    | order.accepted | product.order.accepted.dead-letter |
+      | product | an order.accepted whose lines name one sku_id twice | order.accepted | product.order.accepted.dead-letter |
+      | product | an order.accepted whose order_id is not a UUID      | order.accepted | product.order.accepted.dead-letter |
+
   @016-outcome-8
   Scenario: order publishes no order.accepted for a message of another type
     Given a test queue bound to fennel.events with routing key order.accepted

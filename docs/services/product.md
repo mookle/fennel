@@ -142,15 +142,18 @@ One tax type, no rates and no logic. Tax is out of scope. Do not model tax table
 - `POST /v1/skus`: create an SKU from a combination of options, with a required `code` and an initial `available_quantity`.
 - `GET /v1/labels` and `POST /v1/labels`: list the canonical labels, and create one with optional aliases.
 
-`GET /v1/skus:batchGet` reads all the requested SKUs in one query. `items` holds the SKUs that exist, and `missing` the ids that no SKU has, in no fixed order. An SKU resolves whatever the status of its product, for example `hidden`. An id requested more than once appears once, and an SKU with no `sku_stock` row has an `available_quantity` of 0. No attribute or option tables exist yet, so `options` is always an empty array.
+`GET /v1/skus:batchGet` reads all the requested SKUs in one query. `items` holds the SKUs that exist, and `missing` the ids that no SKU has, in no fixed order. An SKU resolves whatever the status of its product, for example `hidden`. An id requested more than once appears once, and an SKU with no `sku_stock` row, or with stock below zero, has an `available_quantity` of 0. No attribute or option tables exist yet, so `options` is always an empty array.
 
 The contract holds nothing else. Deletion, option removal, later stock corrections and shipping-rule management have no endpoint in this build; seed data writes the `shipping_rules` rows directly.
 
 ## Event consumption
 
-`product` consumes `order.accepted` from the broker (see `contracts/events.md`). On receipt, decrement `sku_stock.available_quantity` for each `sku_id` in the payload.
+`product` consumes `order.accepted` from the broker (see `contracts/events.md`). On receipt, it decrements `sku_stock.available_quantity` for each `sku_id` in the payload. The `internal/inventory` package owns the decrement and the dedupe, and the consumer parses, validates, calls it, and acks, rejects or requeues.
 
-- Delivery is **at-least-once**. The handler must be **idempotent** on `order_id`. Persist the processed order ids, and ignore the duplicates.
+- Delivery is **at-least-once**. The handler is **idempotent** on `order_id`. It inserts the `order_id` into `processed_events` first in the transaction, and a conflict on the primary key means a repeat, which stores nothing and is acked.
+- The decrement is unconditional, so the stored stock can fall below zero, and the oversell stays on record. `GET /v1/skus:batchGet` reports a stored value below zero as 0, because `ResolvedSku.available_quantity` has a minimum of 0.
+- An SKU that exists but has no `sku_stock` row gets one, at minus the line's `quantity`. A line whose SKU does not exist, for example one deleted between checkout and acceptance, is skipped with a warning, and the Order's other lines are decremented. Dead-lettering the message would leave those lines undecremented for good, because the SKU is gone and a replay could not help.
+- The message is acked only after the transaction commits. A failed write, or a transaction that takes longer than 5 seconds, stores nothing and requeues the message. A message that is not valid is rejected without requeue and dead-lettered.
 - The decrement is the only change another service can trigger, and it is never a direct call (ADR-0002).
 - Stock moves on **acceptance**, the point where a shop commits to fulfil the order (ADR-0005). It does not move on placement. Placement is a buyer fact and carries no commitment.
 - **Deferred (scaling note):** there is no reservation and no temporary hold. Two near-simultaneous checkouts for the last unit can both pass the synchronous pre-submission check and oversell. This is acceptable for the demo. A hold or reservation mechanism is future work (see ADR-0005).

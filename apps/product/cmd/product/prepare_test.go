@@ -331,10 +331,10 @@ func TestPrepareWithoutTheSeedAddsNoRow(t *testing.T) {
 
 	// The migrations ran: goose records the latest schema version, and the
 	// SKU tables exist, so the counts below read real tables.
-	if v := count(t, db, `SELECT MAX(version_id) FROM goose_db_version`); v != 2 {
-		t.Errorf("the schema is at version %d, want 2", v)
+	if v := count(t, db, `SELECT MAX(version_id) FROM goose_db_version`); v != 3 {
+		t.Errorf("the schema is at version %d, want 3", v)
 	}
-	for _, table := range []string{"products", "product_status_history", "sku_codes", "skus", "sku_stock"} {
+	for _, table := range []string{"products", "product_status_history", "sku_codes", "skus", "sku_stock", "processed_events"} {
 		if n := count(t, db, "SELECT COUNT(*) FROM "+table); n != 0 {
 			t.Errorf("%s holds %d rows, want none", table, n)
 		}

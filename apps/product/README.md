@@ -24,9 +24,21 @@ If the tree publishes `product` on another port, as a worktree does, replace `lo
 
 ## Consuming `order.accepted`
 
-The service consumes `order.accepted` events from the queue `product.order.accepted` (`contracts/events.md`). For now it only logs each one, at info level with its `event_id`, `event_type`, `order_id` and `purchase_id`, and then acks it. It does not yet decrement stock or dedupe. A message is valid if its body is a JSON envelope with `type` `order.accepted`, a string `data.order_id` and a string `data.purchase_id`, and the service checks nothing else. It logs any other message at warning level and rejects it without requeue, so the broker moves it to `product.order.accepted.dead-letter`.
+The service consumes `order.accepted` events from the queue `product.order.accepted` (`contracts/events.md`), one at a time. Each valid message lowers the stock of each of its lines' SKUs by the line's `quantity`, once for each `order_id`. The service logs each valid message at info level with its `event_id`, `event_type`, `order_id` and `purchase_id`, before it touches the stock.
 
-The service starts and serves without the broker. It connects in the background, and Compose does not make it wait for `rabbitmq` or start it, so from the repository root start the broker with `docker compose up -d rabbitmq`. While the broker is down the service tries again every two seconds. It logs each lost connection, and the first failed attempt in a run of failures, at warning level. On SIGTERM it stops taking messages and finishes the one in hand while it drains the requests in flight.
+`contracts/events.md`, "Consumer behaviour (`product`)", lists the checks that make a message valid. The service checks nothing else.
+
+The service logs any other message at warning level, with the first check it fails as the reason, and rejects it without requeue, so the broker moves it to `product.order.accepted.dead-letter`.
+
+For a valid message, one transaction records the `order_id` in `processed_events` and decrements `sku_stock.available_quantity` for each line, and the service acks the message once the transaction commits.
+
+- When `processed_events` already holds the `order_id`, the message is a repeat. The transaction stores nothing, whatever the lines hold, and the service logs the repeat at info level as already handled and acks it.
+- The decrement is unconditional, so the stored stock can go below zero (ADR-0005). `GET /v1/skus:batchGet` reports a value below zero as 0.
+- When an SKU has no `sku_stock` row, the transaction creates one at minus the line's `quantity`.
+- When an SKU does not exist, the transaction skips its line and decrements the others. The service logs the skipped line at warning level with the `order_id`, the `sku_id` and the `quantity`.
+- When any write fails, or the transaction takes longer than 5 seconds, nothing is stored. The service logs the failure at warning level and rejects the message with a requeue, so the broker delivers it again. After 20 deliveries the broker dead-letters it.
+
+The service starts and serves without the broker. It connects in the background, and Compose does not make it wait for `rabbitmq` or start it, so from the repository root start the broker with `docker compose up -d rabbitmq`. While the broker is down the service tries again every two seconds. It logs each lost connection, and the first failed attempt in a run of failures, at warning level. On SIGTERM it stops taking messages and finishes the one in hand, its transaction and its ack or requeue included, while it drains the requests in flight. A shutdown does not cut the transaction short: the 5-second limit bounds it instead.
 
 ## Database
 
@@ -76,5 +88,7 @@ A package whose tests need Postgres follows this protocol. `cmd/product` differs
 - A fixture fixes its ids and its timestamps, so a test can assert an exact page and an exact order. A test names a row by its fixture id rather than by its position.
 - Test data lives in the fixture, never in a migration.
 - A test that writes must not change what another test reads. Give it its own rows, or its own transaction that it rolls back.
+
+`internal/pgtest` creates, migrates and loads such a schema, and `internal/inventory` and `internal/consumer` use it.
 
 A run that dies before `TestMain` returns leaves its schema behind. List the leftovers with `SELECT nspname FROM pg_namespace WHERE nspname LIKE '%_test_%'`, and drop each one with `DROP SCHEMA <name> CASCADE`.

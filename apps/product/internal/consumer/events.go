@@ -16,9 +16,16 @@ type envelope struct {
 }
 
 // orderAccepted is product's own view of the order.accepted payload. It
-// names only the fields product reads for now. The stock decrement adds the
-// lines.
+// names only the fields product reads. product does not read shop_id or
+// accepted_at, so it does not check them.
 type orderAccepted struct {
-	OrderID    *string `json:"order_id"`
-	PurchaseID *string `json:"purchase_id"`
+	OrderID    *string         `json:"order_id"`
+	PurchaseID *string         `json:"purchase_id"`
+	Lines      json.RawMessage `json:"lines"`
+}
+
+// orderAcceptedLine is product's own view of one entry of lines.
+type orderAcceptedLine struct {
+	SkuID    *string         `json:"sku_id"`
+	Quantity json.RawMessage `json:"quantity"`
 }

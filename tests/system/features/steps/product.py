@@ -1,5 +1,5 @@
 """Steps about product: its batch read, how it logs each order.accepted it
-consumes, and its containers."""
+consumes, the stock each order.accepted lowers, and its containers."""
 
 import json
 import time
@@ -9,6 +9,7 @@ from behave import given, then, when
 from support import (
     broker,
     checks,
+    contracts,
     docker,
     http,
     messages,
@@ -17,7 +18,7 @@ from support import (
     settings,
 )
 from support.events import ProductPage
-from support.watch import poll
+from support.watch import expect_none_before, poll
 
 QUEUE = "product.order.accepted"
 
@@ -41,13 +42,18 @@ def publish_order_accepted(context) -> str:
     """Publishes a valid order.accepted with a new order_id, and returns the
     order_id."""
     message = messages.order_accepted()
+    publish(context, json.dumps(message))
+    return message["data"]["order_id"]
+
+
+def publish(context, body: str) -> None:
+    """Publishes BODY to fennel.events with the routing key order.accepted."""
     broker.publish(
         scenario.amqp(context),
         settings.EVENTS_EXCHANGE,
         "order.accepted",
-        json.dumps(message),
+        body,
     )
-    return message["data"]["order_id"]
 
 
 def logged(log: str, order_id: str) -> bool:
@@ -216,3 +222,92 @@ def stock_falls(context):
                 f"{settings.SETTLE_WINDOW:g} seconds, after reaching {want}"
             )
         time.sleep(0.5)
+
+
+# The stock each order.accepted lowers (features/stock-on-acceptance.feature).
+# Each step sets context.added, the quantity of each shop's SKU the
+# scenario's order.accepted lower the stock by, which the demo flow's step
+# "the available quantity of each SKU falls by the quantity ordered" reads.
+
+
+def sku_id(shop: str) -> str:
+    return services.shop_sku(shop)["sku_id"]
+
+
+@when(
+    "an order.accepted with {quantity_a:d} of shop A's SKU and {quantity_b:d} of shop B's SKU "
+    "is published to fennel.events"
+)
+def publish_for_both(context, quantity_a, quantity_b):
+    context.added = {"A": quantity_a, "B": quantity_b}
+    message = messages.order_accepted_with(
+        [(sku_id("A"), quantity_a), (sku_id("B"), quantity_b)]
+    )
+    publish(context, json.dumps(message))
+
+
+@when(
+    "an order.accepted with {quantity:d} of shop {shop}'s SKU is published to fennel.events twice"
+)
+def publish_twice(context, quantity, shop):
+    context.added = {s: 0 for s in services.SHOPS} | {shop: quantity}
+    body = json.dumps(messages.order_accepted_with([(sku_id(shop), quantity)]))
+    publish(context, body)
+    publish(context, body)
+
+
+@when(
+    "an order.accepted with {quantity:d} of shop {shop}'s SKU is published to fennel.events after it"
+)
+def publish_after(context, quantity, shop):
+    # product handles one message at a time, in the order of its queue, so
+    # once this one's decrement shows, so has every decrement the messages
+    # before it made.
+    if context.added[shop] != 0:
+        raise AssertionError(f"the scenario already lowers shop {shop}'s SKU")
+    context.added[shop] = quantity
+    publish(
+        context,
+        json.dumps(messages.order_accepted_with([(sku_id(shop), quantity)])),
+    )
+
+
+def missing_sku_id() -> str:
+    """An SKU id product lacks: the first missing id in product's SkuBatch
+    example, which the seed does not hold."""
+    batch = contracts.openapi_example("product.openapi.yaml", "SkuBatch")
+    return batch["missing"][0]
+
+
+@when(
+    "an order.accepted with {missing:d} of an SKU product lacks and {quantity:d} of shop {shop}'s SKU "
+    "is published to fennel.events"
+)
+def publish_with_missing(context, missing, quantity, shop):
+    context.added = {s: 0 for s in services.SHOPS} | {shop: quantity}
+    message = messages.order_accepted_with(
+        [(missing_sku_id(), missing), (sku_id(shop), quantity)]
+    )
+    context.published = json.dumps(message)
+    publish(context, context.published)
+
+
+@then(
+    "the order.accepted does not reach product.order.accepted.dead-letter, "
+    "before an order.accepted that is not valid published after it"
+)
+def not_dead_lettered(context):
+    # The control has no lines, so product dead-letters it. product handles
+    # one message at a time, in the order of its queue, so the order.accepted
+    # would reach the dead-letter queue before the control.
+    control = messages.order_accepted()
+    del control["data"]["lines"]
+    control_body = json.dumps(control)
+    publish(context, control_body)
+    expect_none_before(
+        broker.DeadLetterQueue(scenario.amqp(context), QUEUE),
+        lambda m: m.body.decode(errors="replace") == context.published,
+        lambda m: m.body.decode(errors="replace") == control_body,
+        "the order.accepted with the SKU product lacks",
+        "the order.accepted with no lines",
+    )
