@@ -55,10 +55,12 @@ func Open(ctx context.Context, prefix, fixture string) (db *sql.DB, drop func(),
 	}
 
 	cfg.RuntimeParams["search_path"] = schema
-	db = stdlib.OpenDB(*cfg)
+	pool := stdlib.OpenDB(*cfg)
 
-	drop = func() {
-		db.Close()
+	// The error returns below set the named results db and drop to nil
+	// before the deferred call runs, so the cleanup reads locals instead.
+	cleanup := func() {
+		pool.Close()
 		if _, err := admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			fmt.Fprintf(os.Stderr, "pgtest: drop schema %s: %v\n", schema, err)
 		}
@@ -66,11 +68,11 @@ func Open(ctx context.Context, prefix, fixture string) (db *sql.DB, drop func(),
 	}
 	defer func() {
 		if err != nil {
-			drop()
+			cleanup()
 		}
 	}()
 
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectPostgres, pool, migrations.FS)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load migrations: %w", err)
 	}
@@ -82,8 +84,8 @@ func Open(ctx context.Context, prefix, fixture string) (db *sql.DB, drop func(),
 	if err != nil {
 		return nil, nil, fmt.Errorf("read fixture: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, string(sqlText)); err != nil {
+	if _, err := pool.ExecContext(ctx, string(sqlText)); err != nil {
 		return nil, nil, fmt.Errorf("load fixture: %w", err)
 	}
-	return db, drop, nil
+	return pool, cleanup, nil
 }

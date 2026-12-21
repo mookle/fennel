@@ -89,6 +89,6 @@ A package whose tests need Postgres follows this protocol. `cmd/product` differs
 - Test data lives in the fixture, never in a migration.
 - A test that writes must not change what another test reads. Give it its own rows, or its own transaction that it rolls back.
 
-`internal/pgtest` creates, migrates and loads such a schema, and `internal/inventory` and `internal/consumer` use it.
+`internal/pgtest` creates, migrates and loads such a schema, and `internal/catalogue`, `internal/inventory` and `internal/consumer` use it.
 
 A run that dies before `TestMain` returns leaves its schema behind. List the leftovers with `SELECT nspname FROM pg_namespace WHERE nspname LIKE '%_test_%'`, and drop each one with `DROP SCHEMA <name> CASCADE`.

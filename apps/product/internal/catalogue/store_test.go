@@ -8,19 +8,12 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
-)
 
-// dsnEnv names the environment variable that points these tests at a
-// Postgres server. Compose runs one (ADR-0033). The tests skip when it is
-// unset, so `go test ./...` passes without a database.
-const dsnEnv = "FENNEL_PRODUCT_DSN"
+	"github.com/mookle/fennel/apps/product/internal/pgtest"
+)
 
 // The fixture these tests read. testdata/catalogue.sql fixes every id, so a
 // test can name a product rather than infer it from a position.
@@ -48,76 +41,14 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
-	dsn := os.Getenv(dsnEnv)
-	if dsn == "" {
-		return m.Run()
-	}
-
-	db, drop, err := openFixture(context.Background(), dsn)
+	db, drop, err := pgtest.Open(context.Background(), "catalogue", "testdata/catalogue.sql")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "catalogue: %v\n", err)
 		return 1
 	}
 	defer drop()
-
 	fixtureDB = db
 	return m.Run()
-}
-
-// openFixture creates a schema of its own for this run, migrates it and
-// loads the fixture. Every connection in the returned pool resolves names in
-// that schema first, so the tests never see another run's rows or the
-// database's own. drop closes the pool and removes the schema.
-func openFixture(ctx context.Context, dsn string) (db *sql.DB, drop func(), err error) {
-	// Ensure the dsn is good before executing CREATE SCHEMA
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse %s: %w", dsnEnv, err)
-	}
-
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open %s: %w", dsnEnv, err)
-	}
-
-	schema := "catalogue_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		admin.Close()
-		return nil, nil, fmt.Errorf("create schema: %w", err)
-	}
-
-	cfg.RuntimeParams["search_path"] = schema
-	db = stdlib.OpenDB(*cfg)
-
-	drop = func() {
-		db.Close()
-		if _, err := admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			fmt.Fprintf(os.Stderr, "catalogue: drop schema %s: %v\n", schema, err)
-		}
-		admin.Close()
-	}
-	defer func() {
-		if err != nil {
-			drop()
-		}
-	}()
-
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS("../../migrations"))
-	if err != nil {
-		return nil, nil, fmt.Errorf("load migrations: %w", err)
-	}
-	if _, err := provider.Up(ctx); err != nil {
-		return nil, nil, fmt.Errorf("migrate: %w", err)
-	}
-
-	fixture, err := os.ReadFile("testdata/catalogue.sql")
-	if err != nil {
-		return nil, nil, fmt.Errorf("read fixture: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, string(fixture)); err != nil {
-		return nil, nil, fmt.Errorf("load fixture: %w", err)
-	}
-	return db, drop, nil
 }
 
 // openStore reads the fixture, or skips the test when no DSN is set. The
@@ -126,7 +57,7 @@ func openStore(t *testing.T) *Store {
 	t.Helper()
 
 	if fixtureDB == nil {
-		t.Skipf("%s is unset, so there is no database to read", dsnEnv)
+		t.Skipf("%s is unset, so there is no database to read", pgtest.DSNEnv)
 	}
 	return NewStore(fixtureDB)
 }
