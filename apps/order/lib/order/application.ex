@@ -51,12 +51,15 @@ defmodule Order.Application do
     if Application.fetch_env!(:order, :server) do
       # The publisher starts before the consumer, which publishes through it.
       # Both connect in the background, so the listener does not wait for
-      # the broker.
+      # the broker. The lifeline comes last, so on shutdown the supervisor
+      # stops it first, and a consumer that waits for the database stops
+      # waiting before the supervisor stops anything else.
       base ++
         [
           Order.Publisher,
           Order.Consumer,
-          {Bandit, plug: Order.Router, port: Application.fetch_env!(:order, :port)}
+          {Bandit, plug: Order.Router, port: Application.fetch_env!(:order, :port)},
+          Order.Consumer.Lifeline
         ]
     else
       base

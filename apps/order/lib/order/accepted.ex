@@ -34,7 +34,18 @@ defmodule Order.Accepted do
   """
   @spec publish(GenServer.server(), Ecto.UUID.t(), keyword()) :: :ok | {:error, term()}
   def publish(publisher, purchase_id, opts \\ []) do
-    case events(purchase_id) do
+    publish_events(publisher, events(purchase_id), opts)
+  end
+
+  @doc """
+  Publishes `events`, as `events/1` returns them, as `publish/3` does, and
+  reads nothing from the database. `Order.Consumer` reads the events first,
+  so that it can tell a failed read from a failed publish.
+  """
+  @spec publish_events(GenServer.server(), [Order.Event.t()], keyword()) ::
+          :ok | {:error, term()}
+  def publish_events(publisher, events, opts \\ []) do
+    case events do
       [] ->
         :ok
 

@@ -178,7 +178,7 @@ One complete message, with lines from two shops.
 2. In one transaction, record `purchase_id` in `processed_events`. If the row is there already, the Purchase is a repeat: store nothing, and go to step 3. Otherwise group `lines` by `shop_id`, and for each group generate an `order_id` and create the `Order` with its `purchase_id`, its `OrderSku` snapshots, its address and a `placed` status. Either every row commits or none does.
 3. Run the acceptance policy on each Order of the Purchase that is still `placed`, each in a transaction of its own (ADR-0016). This accepts the Orders a crash left `placed` as well.
 4. Publish one `order.accepted` for each Order of the Purchase that is `accepted`, a repeat's included, built from the stored rows.
-5. Ack once the broker confirms every publish. When a write or a publish fails, reject the message with a requeue, so the broker delivers it again.
+5. Ack once the broker confirms every publish. When a publish fails, reject the message with a requeue, so the broker delivers it again. When a read or a write of steps 2 to 4 fails, check the database straight away. When it answers, reject the message with a requeue. When it does not answer within 2 seconds, it is unreachable: hold the message, neither acked nor rejected, take no other message, and check the database again 2 seconds after each check ends. Once a check succeeds, reject the message with a requeue and carry on. On SIGTERM, end the wait at once and requeue the message. An outage then costs a message one delivery, not the 20 after which the broker dead-letters it.
 
 ### `order.accepted`
 

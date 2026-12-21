@@ -14,7 +14,10 @@ after
   Logger.configure(level: level)
 end
 
-ExUnit.start()
+# A message through the pipeline takes several transactions, and on a busy
+# host can take longer than assert_receive's default of 100 ms. The longer
+# timeout only delays a failure: refute_receive keeps its own.
+ExUnit.start(assert_receive_timeout: 1_000)
 
 # Each test that reaches the database checks out its own connection, inside a
 # transaction the sandbox rolls back.

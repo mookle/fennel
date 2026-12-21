@@ -34,15 +34,31 @@ defmodule Order.ConsumerTest do
     {:ok, control: control, publisher: publisher, pipeline: start_pipeline(publisher), conn: conn}
   end
 
+  # Each pipeline has a lifeline of its own, so a test can stop it as
+  # SIGTERM would. It starts after the pipeline, as in Order.Application, so
+  # it stops first when the test ends, and a pipeline that waits for the
+  # database stops at once.
   defp start_pipeline(publisher, opts \\ []) do
     name = :"consumer_#{System.unique_integer([:positive])}"
+    lifeline = Keyword.get_lazy(opts, :lifeline, fn -> :"lifeline_#{name}" end)
 
     start_supervised!(
       {Order.Consumer,
-       [name: name, publisher: publisher, producer: {Broadway.DummyProducer, []}] ++ opts},
+       [
+         name: name,
+         publisher: publisher,
+         producer: {Broadway.DummyProducer, []},
+         lifeline: lifeline
+       ] ++ opts},
       id: name
     )
 
+    unless Keyword.has_key?(opts, :lifeline), do: start_lifeline(lifeline)
+    name
+  end
+
+  defp start_lifeline(name \\ :"lifeline_#{System.unique_integer([:positive])}") do
+    start_supervised!({Order.Consumer.Lifeline, name: name}, id: name)
     name
   end
 
@@ -346,7 +362,273 @@ defmodule Order.ConsumerTest do
     end
   end
 
+  # A check of the database that the test drives. Each call sends
+  # {:checked, start_ms} to the test, waits `delay` milliseconds, and returns
+  # what the agent holds: :unavailable until the test puts :ok there.
+  defp driven_check(delay \\ 0) do
+    {:ok, agent} = Agent.start_link(fn -> :unavailable end)
+    test = self()
+
+    check = fn ->
+      send(test, {:checked, System.monotonic_time(:millisecond)})
+      Process.sleep(delay)
+      Agent.get(agent, & &1)
+    end
+
+    {check, fn result -> Agent.update(agent, fn _ -> result end) end}
+  end
+
+  # Postgres refuses a NUL character in text, so every write of the Purchase
+  # fails.
+  defp failing_data, do: edit(data(), [{:put, ["lines", 1, "description"], "a wrap\u0000set"}])
+
+  defp checks do
+    receive do
+      {:checked, at} -> [at | checks()]
+    after
+      0 -> []
+    end
+  end
+
+  describe "a database failure with the database unreachable" do
+    test "holds the message, neither acked nor rejected, until a check succeeds, then requeues it",
+         %{publisher: publisher} do
+      {check, set} = driven_check()
+      pipeline = start_pipeline(publisher, check: check, check_interval: 50)
+      before = Process.whereis(pipeline)
+
+      ref = deliver(pipeline, body(failing_data()))
+
+      # The check straight after the failure, and several during the wait.
+      assert_receive {:checked, _}
+      assert_receive {:checked, _}
+      assert_receive {:checked, _}
+      refute_received {:fake_ack, ^ref, _}
+      refute_received {:fake_reject, ^ref, _, _}
+
+      set.(:ok)
+
+      assert_receive {:fake_reject, ^ref, 7, [requeue: true]}
+      refute_received {:fake_ack, ^ref, _}
+
+      # It handles the next message without a restart.
+      next = deliver(pipeline, body())
+      assert_receive {:fake_ack, ^next, 7}
+      assert Process.whereis(pipeline) == before
+    end
+
+    test "checks the database 2 seconds after each check ends, by default" do
+      assert Order.Consumer.check_interval() == 2_000
+    end
+
+    test "starts each check the interval after the last check ends", %{publisher: publisher} do
+      {check, set} = driven_check(100)
+      pipeline = start_pipeline(publisher, check: check, check_interval: 200)
+
+      ref = deliver(pipeline, body(failing_data()))
+
+      starts =
+        for _ <- 1..4 do
+          assert_receive {:checked, at}, 2_000
+          at
+        end
+
+      set.(:ok)
+      assert_receive {:fake_reject, ^ref, 7, [requeue: true]}, 2_000
+
+      # Each check takes 100 ms, and the pause after it is 200 ms.
+      for [a, b] <- Enum.chunk_every(starts, 2, 1, :discard) do
+        assert b - a >= 300
+        assert b - a < 1_000
+      end
+    end
+
+    test "handles no other message during the wait, and handles it once the wait ends",
+         %{publisher: publisher} do
+      {check, set} = driven_check()
+      pipeline = start_pipeline(publisher, check: check, check_interval: 50)
+
+      first = deliver(pipeline, body(failing_data()))
+      assert_receive {:checked, _}
+
+      data = data()
+      second = deliver(pipeline, body(data))
+
+      # Several checks pass while the second message waits.
+      assert_receive {:checked, _}
+      assert_receive {:checked, _}
+      refute_received {:fake_ack, ^second, _}
+      refute_received {:fake_reject, ^second, _, _}
+      assert stored(data["purchase_id"]).orders == []
+      assert publishes() == []
+
+      set.(:ok)
+
+      assert_receive {:fake_reject, ^first, 7, [requeue: true]}
+      assert_receive {:fake_ack, ^second, 7}
+      assert length(stored(data["purchase_id"]).orders) == 2
+    end
+
+    test "logs the start of the wait once at warning level, and its end once at info level",
+         %{publisher: publisher} do
+      {check, set} = driven_check()
+      pipeline = start_pipeline(publisher, check: check, check_interval: 20)
+      data = failing_data()
+
+      log =
+        capture_log([level: :info], fn ->
+          ref = deliver(pipeline, body(data))
+
+          # Many failed checks pass during the wait.
+          for _ <- 1..6, do: assert_receive({:checked, _})
+
+          set.(:ok)
+          assert_receive {:fake_reject, ^ref, 7, [requeue: true]}
+        end)
+
+      lines =
+        log
+        |> String.split("\n")
+        |> Enum.filter(&(&1 =~ "[warning]" or &1 =~ "[info]" or &1 =~ "[error]"))
+        |> Enum.reject(&(&1 =~ "consumed id="))
+
+      assert [start, back] = lines
+      assert start =~ "[warning]"
+      assert start =~ "waits for the database"
+      assert start =~ data["purchase_id"]
+      # The reason: the failure of the write.
+      assert start =~ "Postgrex.Error"
+      assert back =~ "[info]"
+      assert back =~ "the database answers again"
+      assert back =~ data["purchase_id"]
+    end
+
+    test "on SIGTERM, ends the wait at once and requeues the message", %{publisher: publisher} do
+      {check, _set} = driven_check()
+      lifeline = start_lifeline()
+
+      pipeline =
+        start_pipeline(publisher, check: check, check_interval: 10_000, lifeline: lifeline)
+
+      log =
+        capture_log([level: :info], fn ->
+          ref = deliver(pipeline, body(failing_data()))
+          assert_receive {:checked, _}
+          refute_receive {:fake_reject, ^ref, _, _}, 100
+
+          {micros, _} =
+            :timer.tc(fn ->
+              :ok = stop_supervised(lifeline)
+              assert_receive {:fake_reject, ^ref, 7, [requeue: true]}, 1_000
+            end)
+
+          assert micros < 500_000
+          refute_received {:fake_ack, ^ref, _}
+        end)
+
+      assert log =~ "stops waiting for the database, because order is shutting down"
+    end
+
+    test "on SIGTERM during a check that hangs, ends the wait at once", %{publisher: publisher} do
+      {check, _set} = driven_check(:infinity)
+      lifeline = start_lifeline()
+      pipeline = start_pipeline(publisher, check: check, check_interval: 10, lifeline: lifeline)
+
+      ref = deliver(pipeline, body(failing_data()))
+      assert_receive {:checked, _}
+      refute_receive {:fake_reject, ^ref, _, _}, 100
+
+      :ok = stop_supervised(lifeline)
+      assert_receive {:fake_reject, ^ref, 7, [requeue: true]}, 500
+    end
+
+    test "once order is shutting down, a failure starts no wait, and requeues the message at once",
+         %{publisher: publisher} do
+      {check, _set} = driven_check()
+      lifeline = start_lifeline()
+
+      pipeline =
+        start_pipeline(publisher, check: check, check_interval: 10_000, lifeline: lifeline)
+
+      :ok = stop_supervised(lifeline)
+
+      ref = deliver(pipeline, body(failing_data()))
+
+      assert_receive {:fake_reject, ^ref, 7, [requeue: true]}, 500
+      assert checks() == []
+    end
+  end
+
+  describe "a shutdown" do
+    test "after a database failure, requeues each later message without a read or a write",
+         %{publisher: publisher} do
+      {check, _set} = driven_check()
+      lifeline = start_lifeline()
+
+      pipeline =
+        start_pipeline(publisher, check: check, check_interval: 10_000, lifeline: lifeline)
+
+      first = deliver(pipeline, body(failing_data()))
+      assert_receive {:checked, _}
+      :ok = stop_supervised(lifeline)
+      assert_receive {:fake_reject, ^first, 7, [requeue: true]}
+
+      data = data()
+      second = deliver(pipeline, body(data))
+
+      assert_receive {:fake_reject, ^second, 7, [requeue: true]}
+      refute_received {:fake_ack, ^second, _}
+      assert stored(data["purchase_id"]) == %{orders: [], skus: [], statuses: [], processed: []}
+      assert publishes() == []
+      assert checks() == []
+    end
+
+    test "with no database failure, handles each message it still gets", %{publisher: publisher} do
+      lifeline = start_lifeline()
+      pipeline = start_pipeline(publisher, lifeline: lifeline)
+      :ok = stop_supervised(lifeline)
+
+      data = data()
+      ref = deliver(pipeline, body(data))
+
+      assert_receive {:fake_ack, ^ref, 7}
+      assert length(stored(data["purchase_id"]).orders) == 2
+    end
+  end
+
+  describe "a database failure with the database reachable" do
+    test "checks the database once, and requeues the message at once", %{publisher: publisher} do
+      {check, set} = driven_check()
+      set.(:ok)
+      pipeline = start_pipeline(publisher, check: check, check_interval: 10_000)
+      data = failing_data()
+
+      log =
+        capture_log([level: :info], fn ->
+          ref = deliver(pipeline, body(data))
+          assert_receive {:fake_reject, ^ref, 7, [requeue: true]}, 1_000
+        end)
+
+      assert length(checks()) == 1
+      refute log =~ "waits for the database"
+      # Broadway logs the exception, as it did before the wait.
+      assert log =~ "[error]"
+      assert log =~ "Postgrex.Error"
+    end
+  end
+
   describe "line 8: a publish that fails" do
+    test "checks no database and does not wait", %{publisher: publisher, control: control} do
+      {check, _set} = driven_check()
+      pipeline = start_pipeline(publisher, check: check, check_interval: 10_000)
+      FakeBroker.set(control, :confirm, false)
+
+      ref = deliver(pipeline, body())
+
+      assert_receive {:fake_reject, ^ref, 7, [requeue: true]}, 1_000
+      assert checks() == []
+    end
+
     test "a nack returns the message to the queue with a requeue, and the stored rows stay", %{
       pipeline: pipeline,
       control: control

@@ -2,6 +2,16 @@ import Config
 
 config :order, ecto_repos: [Order.Repo]
 
+# The supervisor kills each connection of the pool at once when order shuts
+# down. A connection that tries to reach a database that is down traps
+# exits, and holds its shutdown until the attempt ends, which takes seconds
+# when the database's host name no longer resolves. The pool stops its
+# connections one at a time, so a grace period for each would add up to more
+# than Docker's stop timeout once a wait for the database ends on SIGTERM.
+# Nothing uses the pool by then: every child that does stops before the
+# repo.
+config :order, Order.Repo, shutdown: :brutal_kill
+
 # Postgrex encodes and decodes jsonb, the delivery address of an Order, with
 # Elixir's own JSON module rather than a library the release would gain.
 # Postgrex reads this when it compiles.

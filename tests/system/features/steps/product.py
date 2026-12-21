@@ -98,21 +98,7 @@ SIGTERM_MESSAGES = 6
 @given("a product container of the scenario's own, consuming product.order.accepted")
 def product_consuming(context):
     container = services.start(context, "product", settings.BROKER_PASSWORDS["product"])
-    await_consumer(container)
-
-
-def await_consumer(container: services.Container) -> None:
-    """Waits until CONTAINER holds one consumer on product.order.accepted."""
-    ip = docker.ip_on_network(container.name)
-    n = poll(
-        lambda: broker.consumers_from(QUEUE, ip),
-        lambda n: n == 1,
-        settings.START_TIMEOUT,
-    )
-    if n != 1:
-        raise AssertionError(
-            f"the container holds {n} consumers on {QUEUE} after {settings.START_TIMEOUT:g} seconds, want 1"
-        )
+    services.await_consumer(container, QUEUE)
 
 
 @when(
@@ -127,17 +113,6 @@ def publish_and_terminate(context):
     docker.run(["docker", "kill", "--signal", "TERM", name], check=True)
     docker.run(["docker", "wait", name], timeout=settings.EVENT_TIMEOUT)
     context.stop_seconds = time.monotonic() - signalled
-
-
-@then("the container exits 0 within {seconds:d} seconds of the signal")
-def exits_zero(context, seconds):
-    name = context.container.name
-    state = docker.inspect(name, "{{.State.ExitCode}} {{.State.Running}}")
-    if state != "0 false" or context.stop_seconds >= seconds:
-        raise AssertionError(
-            f"the container's exit code and running state are {state!r}, "
-            f"{context.stop_seconds:.1f} seconds after SIGTERM; log: {docker.logs(name)[-500:]}"
-        )
 
 
 @then("the container or the run's product logs each of those order.accepted")
@@ -268,7 +243,7 @@ def product_own_db(context):
         settings.BROKER_PASSWORDS["product"],
         env={"FENNEL_PRODUCT_DSN": db.dsn()},
     )
-    await_consumer(container)
+    services.await_consumer(container, QUEUE)
 
 
 @when(
@@ -295,15 +270,6 @@ def publish_until_waiting(context):
             f"{settings.EVENT_TIMEOUT:g} seconds; log: {docker.logs(name)[-1000:]}"
         )
     context.held = held
-
-
-@when("the container gets SIGTERM")
-def terminate(context):
-    name = context.container.name
-    signalled = time.monotonic()
-    docker.run(["docker", "kill", "--signal", "TERM", name], check=True)
-    docker.run(["docker", "wait", name], timeout=settings.EVENT_TIMEOUT)
-    context.stop_seconds = time.monotonic() - signalled
 
 
 @then("the run's product logs the order.accepted the container held")

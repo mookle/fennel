@@ -1,6 +1,8 @@
 """Steps more than one domain uses: the containers a scenario starts of any
-service, the run's services' connections to the broker, and what a log must
-not hold."""
+service, SIGTERM to one of them, the run's services' connections to the
+broker, and what a log must not hold."""
+
+import time
 
 from behave import given, then, when
 
@@ -173,3 +175,26 @@ def db_stops(context):
 @when("the scenario's Postgres starts again")
 def db_starts(context):
     context.db.start()
+
+
+# SIGTERM to a container of the scenario's own, of order or of product.
+
+
+@when("the container gets SIGTERM")
+def terminate(context):
+    name = context.container.name
+    signalled = time.monotonic()
+    docker.run(["docker", "kill", "--signal", "TERM", name], check=True)
+    docker.run(["docker", "wait", name], timeout=settings.EVENT_TIMEOUT)
+    context.stop_seconds = time.monotonic() - signalled
+
+
+@then("the container exits 0 within {seconds:d} seconds of the signal")
+def exits_zero(context, seconds):
+    name = context.container.name
+    state = docker.inspect(name, "{{.State.ExitCode}} {{.State.Running}}")
+    if state != "0 false" or context.stop_seconds >= seconds:
+        raise AssertionError(
+            f"the container's exit code and running state are {state!r}, "
+            f"{context.stop_seconds:.1f} seconds after SIGTERM; log: {docker.logs(name)[-500:]}"
+        )

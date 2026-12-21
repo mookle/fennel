@@ -21,6 +21,16 @@ SETTLE_WINDOW = 3.0
 # of 20 in about 80 seconds. This is longer, so the scenario fails against
 # that code.
 DB_OUTAGE = 90.0
+# How long a scenario keeps order's database stopped once order waits for it.
+# Before order waited, a failed write took about 4 seconds with its database
+# stopped, until the pool dropped the request, so the 2 messages of the
+# scenario spent the delivery limit of 20 in about 160 seconds. This is
+# longer, so the scenario fails against that code.
+ORDER_DB_OUTAGE = 180.0
+# How long a step waits for order's work after its database starts again.
+# order's connections to the database come back up to about 30 seconds after
+# it does, because order keeps DBConnection's default backoff.
+DB_RECONNECT_TIMEOUT = EVENT_TIMEOUT + 30.0
 # How often the broker's management API refreshes the queue counts it
 # reports: RabbitMQ's default collect_statistics_interval, which
 # rabbitmq/rabbitmq.conf leaves unset.

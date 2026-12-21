@@ -189,6 +189,20 @@ def start(
     return container
 
 
+def await_consumer(container: Container, queue: str) -> None:
+    """Waits until CONTAINER holds one consumer on QUEUE."""
+    ip = docker.ip_on_network(container.name)
+    n = poll(
+        lambda: broker.consumers_from(queue, ip),
+        lambda n: n == 1,
+        settings.START_TIMEOUT,
+    )
+    if n != 1:
+        raise AssertionError(
+            f"the container holds {n} consumers on {queue} after {settings.START_TIMEOUT:g} seconds, want 1"
+        )
+
+
 @dataclass(frozen=True)
 class Postgres:
     """A Postgres of the scenario's own, whose database, user and password
