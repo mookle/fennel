@@ -5,9 +5,11 @@
 // It reads its configuration from the environment, migrates its own
 // database, seeds it when FENNEL_PRODUCT_SEED is true, and serves until
 // SIGINT or SIGTERM. It connects to the broker in the background, so it
-// serves while the broker is down. On a signal it stops taking messages,
-// finishes the one in hand, and drains the requests in flight before it
-// exits.
+// serves while the broker is down. When a write fails and its database is
+// unreachable, it holds the message and waits for the database before it
+// requeues the message. On a signal it stops taking messages, finishes the
+// write in hand or ends a wait for the database at once, and drains the
+// requests in flight before it exits.
 package main
 
 import (
@@ -99,7 +101,7 @@ func run() error {
 	consumed := make(chan struct{})
 	go func() {
 		defer close(consumed)
-		consumer.New(cfg.AMQPURL, inventory.NewStore(db), slog.Default()).Run(consumeCtx)
+		consumer.New(cfg.AMQPURL, inventory.NewStore(db), db, slog.Default()).Run(consumeCtx)
 	}()
 
 	serveErr := make(chan error, 1)

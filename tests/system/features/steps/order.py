@@ -5,10 +5,10 @@ import json
 
 from behave import given, then, when
 
-from support import broker, checks, docker, messages, scenario, services, settings
+from support import broker, checks, messages, scenario, services, settings
 from support.events import CheckoutAccepted, Envelope, OrderAccepted, PurchaseSubmitted
 from support.payload import decode, decode_json
-from support.watch import expect_exactly, expect_none_before, poll, wait_for
+from support.watch import expect_exactly, expect_none_before, wait_for
 
 
 def accepted_data(message: broker.Message) -> OrderAccepted:
@@ -349,58 +349,11 @@ def dead_lettered_at_limit(context):
 
 @given("an order container of the scenario's own, on a Postgres of the scenario's own")
 def order_own_db(context):
-    db = context.containers.start(
-        "postgres:18",
-        "order-db",
-        {
-            "POSTGRES_DB": "order",
-            "POSTGRES_USER": "order",
-            "POSTGRES_PASSWORD": "order",
-        },
-        network=settings.run_network(),
-    )
-    context.db = db
-    postgres_ready(db)
+    db = services.start_postgres(context, "order")
     services.start(
         context,
         "order",
         services.secret(),
         broker_host=settings.NO_BROKER_HOSTS["order"],
-        env={"FENNEL_ORDER_DSN": f"postgres://order:order@{db}:5432/order"},
+        env={"FENNEL_ORDER_DSN": db.dsn()},
     )
-
-
-def postgres_ready(db: str) -> None:
-    """Waits until the Postgres DB accepts connections over TCP. The image's
-    first server listens on its socket only, so a TCP connection means the
-    real server is up."""
-    probe = [
-        "docker",
-        "exec",
-        db,
-        "pg_isready",
-        "-h",
-        "127.0.0.1",
-        "-U",
-        "order",
-        "-d",
-        "order",
-    ]
-    ready = poll(
-        lambda: docker.run(probe), lambda r: r.code == 0, settings.START_TIMEOUT
-    )
-    if ready.code != 0:
-        raise AssertionError(
-            f"the scenario's Postgres did not accept connections: {docker.logs(db)[-500:]}"
-        )
-
-
-@when("the scenario's Postgres stops")
-def db_stops(context):
-    docker.run(["docker", "stop", context.db], check=True)
-
-
-@when("the scenario's Postgres starts again")
-def db_starts(context):
-    docker.run(["docker", "start", context.db], check=True)
-    postgres_ready(context.db)

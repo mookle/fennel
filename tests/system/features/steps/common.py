@@ -159,3 +159,17 @@ def flow_caught_up(context):
         f"no ready and no unacknowledged message on {' and '.join(FLOW_QUEUES)}",
         window=settings.QUEUE_SETTLE_WINDOW,
     )
+
+
+# The Postgres of the scenario's own that services.start_postgres started,
+# for order or for product.
+
+
+@when("the scenario's Postgres stops")
+def db_stops(context):
+    context.db.stop()
+
+
+@when("the scenario's Postgres starts again")
+def db_starts(context):
+    context.db.start()

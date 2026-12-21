@@ -189,6 +189,70 @@ def start(
     return container
 
 
+@dataclass(frozen=True)
+class Postgres:
+    """A Postgres of the scenario's own, whose database, user and password
+    are each named SERVICE, as compose.yaml gives SERVICE's database."""
+
+    name: str
+    service: str
+
+    def dsn(self) -> str:
+        s = self.service
+        return f"postgres://{s}:{s}@{self.name}:5432/{s}"
+
+    def stop(self) -> None:
+        docker.run(["docker", "stop", self.name], check=True)
+
+    def start(self) -> None:
+        docker.run(["docker", "start", self.name], check=True)
+        self.ready()
+
+    def ready(self) -> None:
+        """Waits until the Postgres accepts connections over TCP. The image's
+        first server listens on its socket only, so a TCP connection means
+        the real server is up."""
+        s = self.service
+        probe = [
+            "docker",
+            "exec",
+            self.name,
+            "pg_isready",
+            "-h",
+            "127.0.0.1",
+            "-U",
+            s,
+            "-d",
+            s,
+        ]
+        ready = poll(
+            lambda: docker.run(probe), lambda r: r.code == 0, settings.START_TIMEOUT
+        )
+        if ready.code != 0:
+            raise AssertionError(
+                f"the scenario's Postgres did not accept connections: {docker.logs(self.name)[-500:]}"
+            )
+
+
+def start_postgres(context, service: str) -> Postgres:
+    """Starts a Postgres of the scenario's own for SERVICE on the run's
+    network, waits until it accepts connections, and sets context.db."""
+    name = context.containers.start(
+        "postgres:18",
+        f"{service}-db",
+        {
+            "POSTGRES_DB": service,
+            "POSTGRES_USER": service,
+            "POSTGRES_PASSWORD": service,
+        },
+        network=settings.run_network(),
+    )
+    db = Postgres(name, service)
+    db.ready()
+    context.db = db
+    return db
+
+
 def not_restarted(name: str, started_at: str) -> None:
     """The container NAME runs, has not restarted, and has the start time
     STARTED_AT."""

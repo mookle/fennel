@@ -15,6 +15,12 @@ START_TIMEOUT = 60.0
 # How long a step that asserts exactly N events keeps reading after the Nth
 # arrives, so that one more would show.
 SETTLE_WINDOW = 3.0
+# How long a scenario keeps product's database stopped once product waits
+# for it. Before product waited, a failed write took about 2 seconds with its
+# database stopped, so the 2 messages of the scenario spent the delivery limit
+# of 20 in about 80 seconds. This is longer, so the scenario fails against
+# that code.
+DB_OUTAGE = 90.0
 # How often the broker's management API refreshes the queue counts it
 # reports: RabbitMQ's default collect_statistics_interval, which
 # rabbitmq/rabbitmq.conf leaves unset.

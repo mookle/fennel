@@ -98,6 +98,11 @@ SIGTERM_MESSAGES = 6
 @given("a product container of the scenario's own, consuming product.order.accepted")
 def product_consuming(context):
     container = services.start(context, "product", settings.BROKER_PASSWORDS["product"])
+    await_consumer(container)
+
+
+def await_consumer(container: services.Container) -> None:
+    """Waits until CONTAINER holds one consumer on product.order.accepted."""
     ip = docker.ip_on_network(container.name)
     n = poll(
         lambda: broker.consumers_from(QUEUE, ip),
@@ -150,6 +155,171 @@ def each_logged(context):
     left = poll(missing, lambda m: not m, settings.EVENT_TIMEOUT)
     if left:
         raise AssertionError(f"no product logged the order_ids {left}")
+
+
+# An outage of product's database (task 024).
+
+# How many order.accepted the scenario publishes during the outage.
+OUTAGE_MESSAGES = 2
+# The quantity of each shop's SKU on each of them.
+OUTAGE_QUANTITIES = {"A": 1, "B": 2}
+# What the line that starts a wait for the database says, at warning level.
+WAIT_MESSAGE = "waits for the database"
+
+
+def waiting_for(log: str, order_ids: list[str]) -> str | None:
+    """The order_id of the first warning in LOG that starts a wait for the
+    database, among ORDER_IDS, or None when there is none."""
+    if not order_ids:
+        raise AssertionError("no order_id to look for")
+    for line in log.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or "order_id" not in entry:
+            continue
+        if (
+            entry["order_id"] in order_ids
+            and entry["level"] == "WARN"
+            and WAIT_MESSAGE in entry["msg"]
+        ):
+            return entry["order_id"]
+    return None
+
+
+@when("product's database stops")
+def product_db_stops(context):
+    # The cleanup comes first, so the database starts again even when the
+    # scenario fails.
+    context.add_cleanup(docker.restore, "product-db")
+    docker.run(["docker", "stop", docker.container_of("product-db")], check=True)
+
+
+@when(
+    "several order.accepted, each with 1 of shop A's SKU and 2 of shop B's SKU, "
+    "are published to fennel.events"
+)
+def publish_during_outage(context):
+    context.added = {shop: q * OUTAGE_MESSAGES for shop, q in OUTAGE_QUANTITIES.items()}
+    context.bodies = []
+    context.order_ids = []
+    for _ in range(OUTAGE_MESSAGES):
+        message = messages.order_accepted_with(
+            [(sku_id(shop), q) for shop, q in OUTAGE_QUANTITIES.items()]
+        )
+        body = json.dumps(message)
+        publish(context, body)
+        context.bodies.append(body)
+        context.order_ids.append(message["data"]["order_id"])
+
+
+@when("product logs that it waits for its database, with one of them in hand")
+def product_waits(context):
+    held = poll(
+        lambda: waiting_for(docker.compose_logs("product"), context.order_ids),
+        lambda found: found is not None,
+        settings.EVENT_TIMEOUT,
+    )
+    if held is None:
+        raise AssertionError(
+            f"product's log holds no warning that it waits for its database, with one of the "
+            f"order_ids {context.order_ids}, after {settings.EVENT_TIMEOUT:g} seconds"
+        )
+    # The outage goes on past several of product's checks.
+    time.sleep(settings.DB_OUTAGE)
+
+
+@when("product's database starts again")
+def product_db_starts(context):
+    docker.restore("product-db")
+
+
+@then(
+    "none of those order.accepted reaches product.order.accepted.dead-letter, "
+    "before an order.accepted that is not valid published after them"
+)
+def none_dead_lettered(context):
+    # The control has no lines, so product dead-letters it. The stock shows
+    # each of those order.accepted is handled, so any of them the broker
+    # dead-lettered would reach the dead-letter queue before the control.
+    control = messages.order_accepted()
+    del control["data"]["lines"]
+    control_body = json.dumps(control)
+    publish(context, control_body)
+    expect_none_before(
+        broker.DeadLetterQueue(scenario.amqp(context), QUEUE),
+        lambda m: m.body.decode(errors="replace") in context.bodies,
+        lambda m: m.body.decode(errors="replace") == control_body,
+        "an order.accepted published during the outage",
+        "the order.accepted with no lines",
+    )
+
+
+@given(
+    "a product container of the scenario's own, on a Postgres of the scenario's own, "
+    "consuming product.order.accepted"
+)
+def product_own_db(context):
+    db = services.start_postgres(context, "product")
+    container = services.start(
+        context,
+        "product",
+        settings.BROKER_PASSWORDS["product"],
+        env={"FENNEL_PRODUCT_DSN": db.dsn()},
+    )
+    await_consumer(container)
+
+
+@when(
+    "order.accepted messages are published to fennel.events until the container waits for its database"
+)
+def publish_until_waiting(context):
+    # The broker hands the messages on the queue to the container and the
+    # run's product in turn, so the container takes one of the first few.
+    # The container's own log shows which it holds.
+    name = context.container.name
+    context.order_ids = []
+    held = None
+    deadline = time.monotonic() + settings.EVENT_TIMEOUT
+    while held is None and time.monotonic() < deadline:
+        context.order_ids.append(publish_order_accepted(context))
+        held = poll(
+            lambda: waiting_for(docker.logs(name), context.order_ids),
+            lambda found: found is not None,
+            settings.SETTLE_WINDOW,
+        )
+    if held is None:
+        raise AssertionError(
+            f"the container's log holds no warning that it waits for its database after "
+            f"{settings.EVENT_TIMEOUT:g} seconds; log: {docker.logs(name)[-1000:]}"
+        )
+    context.held = held
+
+
+@when("the container gets SIGTERM")
+def terminate(context):
+    name = context.container.name
+    signalled = time.monotonic()
+    docker.run(["docker", "kill", "--signal", "TERM", name], check=True)
+    docker.run(["docker", "wait", name], timeout=settings.EVENT_TIMEOUT)
+    context.stop_seconds = time.monotonic() - signalled
+
+
+@then("the run's product logs the order.accepted the container held")
+def run_product_takes_it(context):
+    # The container never acked the message, so the run's product can take it
+    # only once it is back on product.order.accepted.
+    found = poll(
+        lambda: logged(docker.compose_logs("product"), context.held),
+        lambda found: found,
+        settings.EVENT_TIMEOUT,
+    )
+    if not found:
+        raise AssertionError(
+            f"the run's product logged no order.accepted with the order_id {context.held} "
+            f"after {settings.EVENT_TIMEOUT:g} seconds"
+        )
 
 
 # The demo flow (features/demo-flow.feature).

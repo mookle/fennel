@@ -108,7 +108,7 @@ func TestHandleAcksOnlyOnceTheTransactionCommits(t *testing.T) {
 		atAck.processed = processedCount(t, order)
 	}}
 
-	c.Handle(delivery(a, orderBody(t, order, commitSku, 3)))
+	c.Handle(context.Background(), delivery(a, orderBody(t, order, commitSku, 3)))
 
 	if !slices.Equal(a.calls, []string{"ack"}) {
 		t.Fatalf("calls = %v, want one single ack; log: %s", a.calls, buf)
@@ -125,8 +125,8 @@ func TestHandleAcksARepeatAndChangesNothing(t *testing.T) {
 	first := &acknowledger{log: buf}
 	second := &acknowledger{log: buf}
 
-	c.Handle(delivery(first, orderBody(t, order, repeatSku, 2)))
-	c.Handle(delivery(second, orderBody(t, order, repeatSku, 4)))
+	c.Handle(context.Background(), delivery(first, orderBody(t, order, repeatSku, 2)))
+	c.Handle(context.Background(), delivery(second, orderBody(t, order, repeatSku, 4)))
 
 	if !slices.Equal(first.calls, []string{"ack"}) || !slices.Equal(second.calls, []string{"ack"}) {
 		t.Fatalf("calls = %v and %v, want one ack each; log: %s", first.calls, second.calls, buf)
@@ -141,10 +141,13 @@ func TestHandleAcksARepeatAndChangesNothing(t *testing.T) {
 
 func TestHandleRequeuesAndStoresNothingWhenAWriteFails(t *testing.T) {
 	c, buf := newTestConsumer(openStore(t))
+	// The database answers, so the failed write goes back to the queue at
+	// once.
+	c.db = fixtureDB
 	order := newOrderID(t)
 	a := &acknowledger{log: buf}
 
-	c.Handle(delivery(a, orderBody(t, order, failLowSku, 1, failHighSku, 1)))
+	c.Handle(context.Background(), delivery(a, orderBody(t, order, failLowSku, 1, failHighSku, 1)))
 
 	if !slices.Equal(a.calls, []string{"reject requeue"}) {
 		t.Fatalf("calls = %v, want one reject with a requeue; log: %s", a.calls, buf)

@@ -36,19 +36,32 @@ type message struct {
 }
 
 // Handle handles one delivery from the queue. Handle never needs a broker: a
-// test passes a Delivery whose Acknowledger it controls.
+// test passes a Delivery whose Acknowledger it controls. ctx ends the wait
+// for the database: Run passes the context that ends on SIGTERM.
 //
 //   - A valid order.accepted message is logged at info level and applied to
 //     the stock, and acked once the transaction commits. A repeat of an
 //     order_id changes nothing and is logged as already handled, and a line
 //     whose SKU does not exist is skipped with a warning. Both are acked.
 //   - A valid message whose transaction fails, or takes longer than
-//     handleTimeout, changes nothing. Handle logs it at warning level and
-//     rejects it with a requeue, so the broker delivers it again until the
-//     delivery limit dead-letters it.
+//     handleTimeout, changes nothing. Handle then checks the database. When
+//     the check succeeds, Handle logs the failure at warning level and
+//     rejects the message with a requeue at once, so the broker delivers it
+//     again until the delivery limit dead-letters it.
+//   - When that check fails, the database is unreachable, and Handle waits
+//     for it before it requeues the message. It logs the start of the wait
+//     once at warning level, neither acks nor rejects the message, and checks
+//     the database again every checkInterval, each check bounded by
+//     checkTimeout, logging nothing for a check that fails. When a check
+//     succeeds, Handle logs the end of the wait at info level and requeues
+//     the message. When ctx ends first, Handle ends the wait at once, even
+//     midway through a check, and requeues the message. Handle holds the
+//     message through the wait, so the consumer takes no other message, and
+//     an outage costs a message one delivery rather than the delivery limit.
+//     When ctx has ended before the transaction fails, Handle does not wait.
 //   - Any other message is logged at warning level and rejected without
 //     requeue, so the broker dead-letters it (contracts/events.md).
-func (c *Consumer) Handle(d amqp.Delivery) {
+func (c *Consumer) Handle(ctx context.Context, d amqp.Delivery) {
 	msg, err := parse(d.Body)
 	if err != nil {
 		c.log.Warn("product: rejected a message that is not a valid order.accepted event",
@@ -71,16 +84,11 @@ func (c *Consumer) Handle(d amqp.Delivery) {
 		"purchase_id", msg.purchaseID,
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), handleTimeout)
+	writeCtx, cancel := context.WithTimeout(context.Background(), handleTimeout)
 	defer cancel()
-	result, err := c.stock.Accept(ctx, msg.orderID, msg.lines)
+	result, err := c.stock.Accept(writeCtx, msg.orderID, msg.lines)
 	if err != nil {
-		c.log.Warn("product: could not apply an order.accepted to the stock, so it goes back to the queue",
-			"reason", c.redact(err), "order_id", orderID)
-		if err := d.Reject(true); err != nil {
-			c.log.Warn("product: could not requeue the message, so the broker delivers it again",
-				"reason", c.redact(err), "order_id", orderID)
-		}
+		c.requeue(ctx, d, orderID, err)
 		return
 	}
 
@@ -99,6 +107,73 @@ func (c *Consumer) Handle(d amqp.Delivery) {
 		c.log.Warn("product: could not ack the message, so the broker delivers it again",
 			"reason", c.redact(err), "order_id", orderID)
 	}
+}
+
+// requeue rejects with a requeue a valid message whose write failed with
+// err. It checks the database first, and when the check fails it waits for
+// the database before it requeues, as Handle describes.
+func (c *Consumer) requeue(ctx context.Context, d amqp.Delivery, orderID string, err error) {
+	// SIGTERM before the failure, or during the check, leaves no wait.
+	var checkErr error
+	if ctx.Err() == nil {
+		checkErr = c.check(ctx)
+	}
+	if checkErr == nil || ctx.Err() != nil {
+		c.log.Warn("product: could not apply an order.accepted to the stock, so it goes back to the queue",
+			"reason", c.redact(err), "order_id", orderID)
+		c.reject(d, orderID)
+		return
+	}
+
+	c.log.Warn("product: could not apply an order.accepted to the stock, and the database is unreachable, "+
+		"so product waits for the database before the message goes back to the queue",
+		"reason", c.redact(checkErr), "write_error", c.redact(err), "order_id", orderID)
+	if c.awaitDatabase(ctx) {
+		c.log.Info("product: the database is back, so the order.accepted goes back to the queue",
+			"order_id", orderID)
+	} else {
+		c.log.Info("product: stopped waiting for the database on shutdown, so the order.accepted goes back to the queue",
+			"order_id", orderID)
+	}
+	c.reject(d, orderID)
+}
+
+// reject rejects d with a requeue, and logs a failure to do so.
+func (c *Consumer) reject(d amqp.Delivery, orderID string) {
+	if err := d.Reject(true); err != nil {
+		c.log.Warn("product: could not requeue the message, so the broker delivers it again",
+			"reason", c.redact(err), "order_id", orderID)
+	}
+}
+
+// awaitDatabase checks the database every checkInterval until a check
+// succeeds, and returns true, or until ctx ends, and returns false. The
+// interval runs from the end of one check to the start of the next.
+func (c *Consumer) awaitDatabase(ctx context.Context) bool {
+	pause := time.NewTimer(c.checkInterval)
+	defer pause.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-pause.C:
+		}
+		if c.check(ctx) == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		pause.Reset(c.checkInterval)
+	}
+}
+
+// check pings the database, and gives up after checkTimeout, so a database
+// that hangs counts as unreachable, or when ctx ends.
+func (c *Consumer) check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, c.checkTimeout)
+	defer cancel()
+	return c.db.PingContext(ctx)
 }
 
 // parse decodes a body into a valid order.accepted message. It returns an

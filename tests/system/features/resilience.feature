@@ -1,7 +1,8 @@
 Feature: Resilience
   Each service starts and serves with no broker to reach, and resumes its
   work after the broker closes its connections. order recovers from the loss
-  of its database, and product finishes its work on SIGTERM.
+  of its database, product waits out the loss of its own without losing an
+  order.accepted, and product finishes its work on SIGTERM.
 
   @016-outcome-10 @016-outcome-14
   Scenario Outline: <service> starts and serves with no broker to reach, and keeps its broker password out of its log
@@ -64,3 +65,24 @@ Feature: Resilience
     When order.accepted messages are published to fennel.events, and the container gets SIGTERM straight after
     Then the container exits 0 within 8 seconds of the signal
     And the container or the run's product logs each of those order.accepted
+
+  @024-outcome-4
+  Scenario: product waits out an outage of its database, and each order.accepted published during it lowers the stock once
+    Given product resolves SKUs
+    And order and product have handled every message published before
+    And the available quantity of shop A's SKU and of shop B's SKU, as product reports it
+    When product's database stops
+    And several order.accepted, each with 1 of shop A's SKU and 2 of shop B's SKU, are published to fennel.events
+    And product logs that it waits for its database, with one of them in hand
+    And product's database starts again
+    Then the available quantity of each SKU falls by the quantity ordered
+    And none of those order.accepted reaches product.order.accepted.dead-letter, before an order.accepted that is not valid published after them
+
+  @024-outcome-6
+  Scenario: On SIGTERM while it waits for its database, product exits 0 within 8 seconds, and the order.accepted in hand goes back to product.order.accepted
+    Given a product container of the scenario's own, on a Postgres of the scenario's own, consuming product.order.accepted
+    When the scenario's Postgres stops
+    And order.accepted messages are published to fennel.events until the container waits for its database
+    And the container gets SIGTERM
+    Then the container exits 0 within 8 seconds of the signal
+    And the run's product logs the order.accepted the container held

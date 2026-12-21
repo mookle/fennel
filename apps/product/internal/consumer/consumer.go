@@ -44,22 +44,47 @@ const (
 	// notifyWait is how long the consumer waits for the reason a connection
 	// closed, once its deliveries stop.
 	notifyWait = 500 * time.Millisecond
+
+	// defaultCheckInterval is the pause between the end of one check of the
+	// database and the start of the next, while Handle waits for it.
+	defaultCheckInterval = 2 * time.Second
+
+	// defaultCheckTimeout bounds one check of the database, so a database
+	// that hangs counts as unreachable.
+	defaultCheckTimeout = 2 * time.Second
 )
+
+// Database is the check Handle makes of the database when a write fails.
+// *sql.DB is one.
+type Database interface {
+	PingContext(ctx context.Context) error
+}
 
 // Consumer consumes Queue. Run drives it, and Handle handles one delivery.
 type Consumer struct {
 	url               string
 	password          string
 	stock             Stock
+	db                Database
 	log               *slog.Logger
 	reconnectInterval time.Duration
+	checkInterval     time.Duration
+	checkTimeout      time.Duration
 }
 
 // New returns a consumer that connects to the broker at url, an AMQP URL
-// with the credentials, applies each valid message to stock, and logs to
-// log.
-func New(url string, stock Stock, log *slog.Logger) *Consumer {
-	c := &Consumer{url: url, stock: stock, log: log, reconnectInterval: defaultReconnectInterval}
+// with the credentials, applies each valid message to stock, checks db when
+// a write fails, and logs to log.
+func New(url string, stock Stock, db Database, log *slog.Logger) *Consumer {
+	c := &Consumer{
+		url:               url,
+		stock:             stock,
+		db:                db,
+		log:               log,
+		reconnectInterval: defaultReconnectInterval,
+		checkInterval:     defaultCheckInterval,
+		checkTimeout:      defaultCheckTimeout,
+	}
 	if uri, err := amqp.ParseURI(url); err == nil {
 		c.password = uri.Password
 	}
@@ -67,9 +92,13 @@ func New(url string, stock Stock, log *slog.Logger) *Consumer {
 }
 
 // Run connects to the broker and consumes Queue until ctx is done, and
-// reconnects whenever the connection goes. When ctx is done it stops taking
-// messages, finishes the one in hand, closes the connection, and returns.
-// The broker requeues any message it delivered that product had not yet
+// reconnects whenever the connection goes. It handles one message at a time,
+// so while Handle waits for an unreachable database, Run takes no other
+// message, and once the database is back it carries on without a restart.
+// When ctx is done it stops taking messages, finishes the one in hand,
+// closes the connection, and returns. A write in hand runs to its own end,
+// but a wait for the database ends at once and requeues its message. The
+// broker requeues any message it delivered that product had not yet
 // handled.
 func (c *Consumer) Run(ctx context.Context) {
 	failing := false
@@ -109,7 +138,8 @@ func (c *Consumer) Run(ctx context.Context) {
 // consume hands each delivery to Handle, one at a time, until ctx is done or
 // the deliveries stop. It returns true when the deliveries stopped, which
 // means the channel or the connection went. Once ctx is done it handles no
-// further delivery.
+// further delivery. Handle gets ctx, so a wait for the database ends with
+// it.
 func (c *Consumer) consume(ctx context.Context, deliveries <-chan amqp.Delivery) (lost bool) {
 	for {
 		select {
@@ -122,7 +152,7 @@ func (c *Consumer) consume(ctx context.Context, deliveries <-chan amqp.Delivery)
 			if ctx.Err() != nil {
 				return false
 			}
-			c.Handle(d)
+			c.Handle(ctx, d)
 		}
 	}
 }

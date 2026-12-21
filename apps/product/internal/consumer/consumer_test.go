@@ -110,12 +110,12 @@ func (f *fakeStock) Accept(ctx context.Context, orderID uuid.UUID, lines []inven
 	return f.result, f.err
 }
 
-// newTestConsumer returns a consumer that applies messages to stock, and
-// logs JSON to the returned buffer, as main sets up the default logger,
-// with the password "s3cret/pw".
+// newTestConsumer returns a consumer that applies messages to stock, finds
+// the database reachable, and logs JSON to the returned buffer, as main sets
+// up the default logger, with the password "s3cret/pw".
 func newTestConsumer(stock Stock) (*Consumer, *bytes.Buffer) {
 	var buf bytes.Buffer
-	c := New("amqp://product:s3cret%2Fpw@rabbitmq:5672", stock, slog.New(slog.NewJSONHandler(&buf, nil)))
+	c := New("amqp://product:s3cret%2Fpw@rabbitmq:5672", stock, &fakeDB{}, slog.New(slog.NewJSONHandler(&buf, nil)))
 	return c, &buf
 }
 
@@ -172,7 +172,7 @@ func TestHandleAppliesAValidMessageAndAcksIt(t *testing.T) {
 	c, buf := newTestConsumer(stock)
 	a := &acknowledger{log: buf, trace: tr}
 
-	c.Handle(delivery(a, body(t, nil)))
+	c.Handle(context.Background(), delivery(a, body(t, nil)))
 
 	lines := logLines(t, buf.String())
 	if len(lines) != 1 {
@@ -207,7 +207,7 @@ func TestHandlePassesEveryLine(t *testing.T) {
 	a := &acknowledger{log: buf}
 	other := "019dfdbc-4f70-7952-bc65-165ee40433e7"
 
-	c.Handle(delivery(a, body(t, func(msg map[string]any) {
+	c.Handle(context.Background(), delivery(a, body(t, func(msg map[string]any) {
 		firstLine(msg)["quantity"] = 2147483647
 		d := data(msg)
 		d["lines"] = append(d["lines"].([]any), map[string]any{"sku_id": other, "quantity": 3})
@@ -233,7 +233,7 @@ func TestHandleIgnoresTheFieldsProductDoesNotRead(t *testing.T) {
 	c, buf := newTestConsumer(stock)
 	a := &acknowledger{log: buf}
 
-	c.Handle(delivery(a, body(t, func(msg map[string]any) {
+	c.Handle(context.Background(), delivery(a, body(t, func(msg map[string]any) {
 		d := data(msg)
 		delete(d, "shop_id")
 		d["accepted_at"] = 5
@@ -250,7 +250,7 @@ func TestHandleLogsAnIDThatIsNotAString(t *testing.T) {
 	c, buf := newTestConsumer(&fakeStock{})
 	a := &acknowledger{log: buf}
 
-	c.Handle(delivery(a, body(t, func(msg map[string]any) { msg["id"] = 42 })))
+	c.Handle(context.Background(), delivery(a, body(t, func(msg map[string]any) { msg["id"] = 42 })))
 
 	lines := logLines(t, buf.String())
 	if len(lines) != 1 || lines[0]["event_id"] != "42" || lines[0]["level"] != "INFO" {
@@ -267,7 +267,7 @@ func TestHandleLogsARepeatAndAcksIt(t *testing.T) {
 	c, buf := newTestConsumer(stock)
 	a := &acknowledger{log: buf, trace: tr}
 
-	c.Handle(delivery(a, body(t, nil)))
+	c.Handle(context.Background(), delivery(a, body(t, nil)))
 
 	lines := logLines(t, buf.String())
 	if len(lines) != 2 {
@@ -289,7 +289,7 @@ func TestHandleWarnsOfEachSkippedLineAndAcks(t *testing.T) {
 	c, buf := newTestConsumer(stock)
 	a := &acknowledger{log: buf}
 
-	c.Handle(delivery(a, body(t, nil)))
+	c.Handle(context.Background(), delivery(a, body(t, nil)))
 
 	lines := logLines(t, buf.String())
 	if len(lines) != 2 {
@@ -312,7 +312,7 @@ func TestHandleRequeuesAMessageWhoseWriteFails(t *testing.T) {
 	c, buf := newTestConsumer(stock)
 	a := &acknowledger{log: buf, trace: tr}
 
-	c.Handle(delivery(a, body(t, nil)))
+	c.Handle(context.Background(), delivery(a, body(t, nil)))
 
 	lines := logLines(t, buf.String())
 	if len(lines) != 2 {
@@ -333,7 +333,7 @@ func TestHandleGivesTheStockFiveSecondsOfItsOwn(t *testing.T) {
 	a := &acknowledger{log: buf}
 
 	start := time.Now()
-	c.Handle(delivery(a, body(t, nil)))
+	c.Handle(context.Background(), delivery(a, body(t, nil)))
 	end := time.Now()
 
 	call := stock.calls[0]
@@ -409,7 +409,7 @@ func TestHandleRejectsAnInvalidMessage(t *testing.T) {
 			if tc.edit != nil {
 				raw = body(t, tc.edit)
 			}
-			c.Handle(delivery(a, raw))
+			c.Handle(context.Background(), delivery(a, raw))
 
 			lines := logLines(t, buf.String())
 			if len(lines) != 1 {
@@ -438,7 +438,7 @@ func TestHandleLogsAFailedAck(t *testing.T) {
 	c, buf := newTestConsumer(&fakeStock{})
 	a := &acknowledger{log: buf, failing: errors.New("channel closed, password s3cret/pw")}
 
-	c.Handle(delivery(a, body(t, nil)))
+	c.Handle(context.Background(), delivery(a, body(t, nil)))
 
 	lines := logLines(t, buf.String())
 	if len(lines) != 2 || lines[1]["level"] != "WARN" {
@@ -560,7 +560,7 @@ func TestRedact(t *testing.T) {
 		t.Errorf("redact = %q", got)
 	}
 
-	plain := New("amqp://rabbitmq:5672", &fakeStock{}, slog.Default())
+	plain := New("amqp://rabbitmq:5672", &fakeStock{}, &fakeDB{}, slog.Default())
 	if got := plain.redact(errors.New("no password here")); got != "no password here" {
 		t.Errorf("redact without a password = %q", got)
 	}
@@ -572,7 +572,7 @@ func TestRedact(t *testing.T) {
 func TestRunLogsOneFailedAttemptPerRunOfFailures(t *testing.T) {
 	var buf bytes.Buffer
 	// Port 1 on loopback refuses at once on any ordinary host.
-	c := New("amqp://product:s3cret@127.0.0.1:1", &fakeStock{}, slog.New(slog.NewJSONHandler(&buf, nil)))
+	c := New("amqp://product:s3cret@127.0.0.1:1", &fakeStock{}, &fakeDB{}, slog.New(slog.NewJSONHandler(&buf, nil)))
 	c.reconnectInterval = 10 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
