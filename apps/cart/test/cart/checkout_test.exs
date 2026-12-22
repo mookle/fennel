@@ -33,7 +33,7 @@ defmodule Cart.CheckoutTest do
   @stock 10
 
   # The delivery address that every checkout publishes, a placeholder until
-  # the buyer can set one (roadmap item 39).
+  # the buyer can set one.
   @placeholder_address %{
     "name" => "Ada Lovelace",
     "line1" => "12 Fennel Street",

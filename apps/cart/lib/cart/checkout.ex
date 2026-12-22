@@ -20,19 +20,17 @@ defmodule Cart.Checkout do
   Each line of the event takes its `sku_id` and `quantity` from the Cart, and
   every other field from `product`'s entry for the SKU. The `shop_id` that
   the Cart stores is for the client's view of the Cart, and checkout does not
-  read it. The shipping is zero, in the lines' one currency, until checkout
-  gets a shipping quote from `product` (roadmap item 34). The delivery address
-  is a fixed placeholder until the buyer can set one (roadmap item 39).
+  read it.
 
-  This build keeps no Purchase: it exists only as its event, until `cart`
-  persists it and deletes the Cart in one transaction (roadmap item 32).
+  This build keeps no Purchase: it exists only as its event. A placeholder
+  until `cart` persists it and deletes the Cart in one transaction.
   """
 
   @exchange "fennel.events"
   @type_name "purchase.submitted"
 
   # A placeholder, the same for every checkout, until the buyer can set the
-  # delivery address on the Cart (roadmap item 39).
+  # delivery address on the Cart.
   @delivery_address %{
     name: "Ada Lovelace",
     line1: "12 Fennel Street",
@@ -41,8 +39,8 @@ defmodule Cart.Checkout do
     country_id: "GB"
   }
 
-  # The shipping cost of every line, and so the total, until checkout gets a
-  # shipping quote from product (roadmap item 34).
+  # A placeholder for the shipping cost of every line, and so the total, a
+  # placeholder until checkout gets a shipping quote from product.
   @zero "0.0000"
 
   @typedoc "Why a checkout failed. The Cart is unchanged after each."
