@@ -4,7 +4,6 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 
 ## Next
 
-- Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Note the drawbacks of this in planning, prior to commital.
 - Rewrite the README for a hiring manager: what Fennel is, one diagram, the one-command run, the three files to read first, links to the strongest ADRs, and a plain account of what the agent wrote and what I wrote.
 - Add tests as a GH action step and put a CI badge in the README.
 - Give `cart` its Postgres database. Persist the Purchase at checkout, and flush Cart snapshots on idle timeout and on drain.
@@ -14,6 +13,7 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 - Add/remove quantities from cart.
 - Add the attributes and the options to the SKU schema.
 - Serve `GET /v1/products/{id}` with its attributes, options and SKUs (`ProductDetail`). The catalogue listing carries no SKU ids, so a client has no way to get from a product to something it can add to a cart. Update the demo to lookup SKUs rather than use hardcoded values.
+- Add a system test feature for `GET /v1/products`. The demo feature is the only one that covers the catalogue listing.
 - Replace the zero shipping cost with `POST /v1/shipping/quote`.
 - Let the buyer set the delivery address on the cart through the API, and carry it on `purchase.submitted` in place of the fixed placeholder.
 - User authentication
@@ -24,3 +24,4 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 ## Done
 
 - Remove @pending machinery (tests/system/support/pending.py, its tests and rule 17).
+- Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Note the drawbacks of this in planning, prior to commital.

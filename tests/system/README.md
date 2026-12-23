@@ -75,4 +75,4 @@ Tags:
 
 The demo feature:
 
-17. The demo feature, `features/demo-flow.feature`, is the only feature that observes the stack rather than setting it up. It walks the flow through the APIs a buyer's client calls, publishes nothing, and writes nothing. It measures the change across the flow, and waits for earlier work to finish without causing any. Rules 10 and 12 bind every other feature in full.
+17. The demo feature, `features/demo-flow.feature`, is the end-to-end smoke test. It holds one scenario, which follows one Purchase from the catalogue to the stock. Test the detail of a rule in the feature for its capability, not here. The demo feature is the only feature that observes the stack rather than setting it up. It walks the flow through the APIs a buyer's client calls, publishes nothing, and writes nothing. It measures the change across the flow, and waits for earlier work to finish without causing any. Rules 10 and 12 bind every other feature in full.
