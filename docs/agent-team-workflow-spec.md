@@ -253,7 +253,7 @@ A stage must end with a clean working tree, so no role leaves its work for the n
 
 ### scripts/check.sh
 
-One project-wide script that runs the full suite, so each task meets the same checks. Each agent runs the suites that cover its own work as it goes. The reviewer runs the full suite at the end through `scripts/run-checks.sh`, which caches a pass for the code at HEAD, and its stop gate runs it again unless that cache already holds a pass: a failing suite is a must-fix issue, so the review cannot pass. Linking each Outcome line to a test is deferred until the repo has more substance; until then, the reviewer judges coverage. No role may change the script. A role that needs a new check records an `observation`, and the user adds it.
+One project-wide script that runs the full suite, so each task meets the same checks. With the name of a section, such as `scripts/check.sh cart`, it runs only that part, which is how CI runs the sections in parallel. Each agent runs the suites that cover its own work as it goes. The reviewer runs the full suite at the end through `scripts/run-checks.sh`, which caches a pass for the code at HEAD, and its stop gate runs it again unless that cache already holds a pass: a failing suite is a must-fix issue, so the review cannot pass. Linking each Outcome line to a test is deferred until the repo has more substance; until then, the reviewer judges coverage. No role may change the script. A role that needs a new check records an `observation`, and the user adds it.
 
 ### Retro
 

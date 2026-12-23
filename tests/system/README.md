@@ -13,6 +13,7 @@ Run every command from the repository root.
 - The whole suite: `tests/system/run.sh`
 - One feature: `tests/system/run.sh features/checkout.feature`
 - The scenarios with one tag: `tests/system/run.sh --tags=@016-outcome-7`
+- Every scenario but the slow ones: `tests/system/run.sh --tags="not @slow"`
 - The scenarios and their tags, without running a step: `tests/system/run.sh --dry-run`
 
 `run.sh` passes every argument to behave, and a path is relative to this folder. It exits 0 when every scenario passes, and non-zero when a scenario fails or a step is undefined. A dry run still builds the images and starts the run's project. Its summary can count a feature as failed although no step ran and the exit status is 0.
@@ -71,7 +72,7 @@ Where code goes:
 
 Tags:
 
-16. A scenario carries the tag `@<task>-outcome-<n>` for each Outcome line it proves, for example `@007-outcome-2`. An Outcome line proved by unit tests needs no tag. When a later task changes the behaviour, remove each tag the scenario no longer proves.
+16. A scenario carries the tag `@<task>-outcome-<n>` for each Outcome line it proves, for example `@007-outcome-2`. An Outcome line proved by unit tests needs no tag. When a later task changes the behaviour, remove each tag the scenario no longer proves. A scenario that takes more than a minute by design also carries the tag `@slow`, and CI runs those scenarios in a job of their own.
 
 The demo feature:
 

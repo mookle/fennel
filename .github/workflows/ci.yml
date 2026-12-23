@@ -1,6 +1,7 @@
-# Runs scripts/check.sh, the same checks that a task must pass before its PR:
-# formatting, linting, the service tests, the contract lint, the image builds
-# and the system tests. A new check goes in that script, not here.
+# Runs scripts/check.sh, the same checks that a task must pass before its PR,
+# with each section of the script as a job of its own, so the run takes only
+# as long as its slowest job. A new check goes in that script, not here, and a
+# new section of it needs a job here.
 name: CI
 
 on:
@@ -18,22 +19,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  elixir:
+    name: ${{ matrix.section }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        section: [cart, order]
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: apps/product/go.mod
-          cache-dependency-path: apps/product/go.sum
-
       # The versions that the Dockerfiles of cart and order build with.
       - uses: erlef/setup-beam@v1
         with:
           otp-version: "27.3.4.13"
           elixir-version: "1.20.0"
           version-type: strict
+      - run: scripts/check.sh ${{ matrix.section }}
 
-      - run: scripts/check.sh
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/product/go.mod
+          cache-dependency-path: apps/product/go.sum
+      - run: scripts/check.sh product
+
+  # These sections need only Docker, which the runner has.
+  docker:
+    name: ${{ matrix.section }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        section: [contracts, system, system-slow]
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check.sh ${{ matrix.section }}

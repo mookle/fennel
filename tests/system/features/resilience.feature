@@ -67,7 +67,7 @@ Feature: Resilience
     Then the container exits 0 within 8 seconds of the signal
     And the container or the run's product logs each of those order.accepted
 
-  @024-outcome-4
+  @024-outcome-4 @slow
   Scenario: product waits out an outage of its database, and each order.accepted published during it lowers the stock once
     Given product resolves SKUs
     And order and product have handled every message published before
@@ -88,7 +88,7 @@ Feature: Resilience
     Then the container exits 0 within 8 seconds of the signal
     And the run's product logs the order.accepted the container held
 
-  @025-outcome-4
+  @025-outcome-4 @slow
   Scenario: order waits out an outage of its database, and each purchase.submitted published during it becomes one Order per shop
     Given a test queue bound to fennel.events with routing key order.accepted
     And order has handled every Purchase submitted before

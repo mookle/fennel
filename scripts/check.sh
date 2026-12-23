@@ -3,14 +3,21 @@
 # The reviewer runs it, and so does the reviewer's stop gate; any agent may
 # run it at any time. No role may change it:
 # a role that needs another check records an observation, and the user adds it.
+#
+# Usage: scripts/check.sh [section]
+#   With no section it runs every check. CI runs each section as a job of its
+#   own (.github/workflows/ci.yml), so a new section needs a job there too.
+#   cart, order, product   the checks of one service
+#   contracts              the Compose file, the contract lint, and the checks
+#                          of the system tests' own code
+#   system                 the system tests, except those tagged @slow
+#   system-slow            the system tests tagged @slow
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 step() { printf '\n==> %s\n' "$*"; "$@"; }
 
-step docker compose config --quiet
-
-(
+check_cart() (
   cd apps/cart
   step mix deps.get
   step mix format --check-formatted
@@ -19,7 +26,7 @@ step docker compose config --quiet
   step env -u FENNEL_CART_PRODUCT_TOKEN -u FENNEL_CART_PRODUCT_URL -u FENNEL_CART_AMQP_URL mix test
 )
 
-(
+check_order() (
   cd apps/order
   step mix deps.get
   step mix format --check-formatted
@@ -33,7 +40,7 @@ step docker compose config --quiet
     FENNEL_ORDER_TEST_DSN="postgres://order:order@${order_db}/order" mix test
 )
 
-(
+check_product() (
   cd apps/product
   printf '\n==> gofmt -l .\n'
   unformatted="$(gofmt -l .)"
@@ -44,11 +51,33 @@ step docker compose config --quiet
   step env FENNEL_PRODUCT_DSN="postgres://product:product@${product_db}/product" go test ./...
 )
 
-for spec in contracts/*.openapi.yaml; do
-  step docker run --rm -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal "/spec/$(basename "$spec")"
-done
+check_contracts() {
+  step docker compose config --quiet
+  for spec in contracts/*.openapi.yaml; do
+    step docker run --rm -v "$PWD/contracts:/spec:ro" redocly/cli lint --extends=minimal "/spec/$(basename "$spec")"
+  done
+  step tests/system/check-code.sh
+}
 
-step docker compose build
-step tests/system/check-code.sh
-step tests/system/run.sh
+# check_system [argument...]: the system tests, with the arguments for behave.
+check_system() {
+  step docker compose build
+  step tests/system/run.sh "$@"
+}
 
+case "${1:-all}" in
+  all)
+    check_contracts
+    check_cart
+    check_order
+    check_product
+    check_system ;;
+  cart)        check_cart ;;
+  order)       check_order ;;
+  product)     check_product ;;
+  contracts)   check_contracts ;;
+  # Between them, these two run every scenario.
+  system)      check_system --tags="not @slow" ;;
+  system-slow) check_system --tags="@slow" ;;
+  *) echo "check.sh: no section '$1'" >&2; exit 2 ;;
+esac
