@@ -1,5 +1,7 @@
 # Fennel
 
+[![CI](https://github.com/mookle/fennel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mookle/fennel/actions/workflows/ci.yml)
+
 Fennel is a vertical slice of a two-sided marketplace. It covers the purchase flow, from catalogue to order: SKU lookup, cart management, the fan-out from one buyer purchase to many shop orders, and stock decrement. There are two main goals for this showcase:
 
 1. Use agentic development. Create an adversarial multi-agent workflow to deliver the build.

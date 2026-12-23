@@ -1,0 +1,39 @@
+# Runs scripts/check.sh, the same checks that a task must pass before its PR:
+# formatting, linting, the service tests, the contract lint, the image builds
+# and the system tests. A new check goes in that script, not here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run it replaces. A run on main
+# always finishes, so each commit there has a result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/product/go.mod
+          cache-dependency-path: apps/product/go.sum
+
+      # The versions that the Dockerfiles of cart and order build with.
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "27.3.4.13"
+          elixir-version: "1.20.0"
+          version-type: strict
+
+      - run: scripts/check.sh
