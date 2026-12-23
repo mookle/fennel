@@ -1,6 +1,4 @@
-# Agent team workflow: spec (draft)
-
-Nov 10, 2026 · @Mathew Waddilove
+# Agent team workflow
 
 ## Purpose and principles
 
@@ -43,16 +41,16 @@ A team of Claude Code agents takes a task from approved spec to a review-ready b
 - Responsible for implementation and tests, including acceptance tests while the test-engineer is deferred. Runs the test suites that cover what it changed, and iterates until they pass.
 - Opus 5.5
 - Reads the entire project.
-- Writes `apps/*`, `tests/`, `contracts/`, `rabbitmq/`, files at the repository root such as `compose.yaml` except `CLAUDE.md` and dotfiles such as `.gitignore`, and entries in `log.md` through `scripts/log.sh`.
-- Must not write to `plan.md`
+- Writes `apps/*`, `tests/`, `contracts/`, `rabbitmq/`, files at the root such as `compose.yaml` (except the exclusions noted below), and entries in `log.md` (via `scripts/log.sh`).
+- Must not write to `plan.md`, dotfiles (such as `.gitignore`), `CLAUDE.md`, or the root `README.md`
 
 ### technical-writer
 
 - Responsible for ensuring the documentation reflects the current state of the project. Formalises significant decisions in `log.md` into ADRs.
 - Sonnet 5.5
 - Reads the entire project.
-- Writes to `**/docs/`, `**/README.md`, and entries in `log.md` through `scripts/log.sh`. It changes only the Status line of an existing ADR, because an ADR's substance is immutable.
-- Must not write to `plan.md` or this spec
+- Writes to `**/docs/`, `./**/README.md`, and entries in `log.md` through `scripts/log.sh`. It changes only the Status line of an existing ADR, because an ADR's substance is immutable.
+- Must not write to `plan.md`, the root `README.md`, or this spec
 
 ### reviewer
 

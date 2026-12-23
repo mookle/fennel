@@ -63,10 +63,13 @@ Docker Compose only (ADR-0033).
 - Use a feature branch workflow. Branch off `main`, commit changes, and raise a PR when the feature is complete. Do not commit directly to `main`.
 - Read the style guidance in `docs/AUTHORING.md` before writing a commit message or PR description.
 
-## Historical reference
+## Further reading
 
-`docs/original-spec-notes.md` preserves notes from the retired Coriandr spec. Never cite it, link to it, or copy from it. No live document refers to it, and the live docs stand on their own.
+1. **`docs/ARCHITECTURE.md`**. The canonical design: domains, service boundaries, domain language, the diagram, deployment, and data conventions.
+2. **`docs/services/product.md`**, **`docs/services/cart.md`** and **`docs/services/order.md`**. The per-service design docs.
+3. **`contracts/`**. The wire contracts the services build against: `product.openapi.yaml` and `cart.openapi.yaml` for synchronous REST, and `events.md` for the asynchronous events with their JSON Schemas.
+4. **`docs/decisions/README.md`**. The index of the architectural decision records (ADRs) and the rules around their creation.
+5. **`roadmap.md`**. A working document / scratchpad for co-ordinating ongoing work between authors.
+6. **`docs/AUTHORING.md`.** The authoring style guide, relevant when writing prose.
 
-## Next steps
-
-Read `docs/AUTHORING.md` to understand the conventions you must follow when writing prose. Then read the main project `./README.md` for more context and detail.
+The documentation in `docs/original-spec-notes.md` can be ignored during feature development. It is a historical reference to the original technical spec that contains notes out-of-scope for this build. Never cite it, link to it, or copy from it.

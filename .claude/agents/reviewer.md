@@ -46,7 +46,7 @@ You work in the task's worktree, on its branch. Do not create another worktree o
 8. **Gaps.** Look for behaviour the tests do not exercise: boundaries, error paths, inputs the Outcome implies. Run things. A gap you can show with a command is worth more than one you suspect.
 9. **Judged criteria.** Rule on each one in the plan, citing file and line.
 10. **Scope and test integrity.** Work out of scope, and tests that were weakened, skipped or special-cased, are must-fix issues.
-11. **Docs.** The docs and any ADR in the diff must describe what the code does, the change must leave no existing doc wrong, and the prose must follow `docs/AUTHORING.md`. A doc fault is an issue owned by the technical-writer.
+11. **Docs.** The docs and any ADR in the diff must describe what the code does, the change must leave no existing doc wrong, and the prose must follow `docs/AUTHORING.md`. A doc fault is an issue owned by the technical-writer. The root `README.md` belongs to the user. If the change makes it wrong, raise a `minor` issue owned by the technical-writer, never a `must-fix`.
 
 ## Severity
 

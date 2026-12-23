@@ -1,0 +1,15 @@
+%%{init: {"sequence": {"actorMargin": 0, "messageMargin": 0}}}%%
+sequenceDiagram
+    actor Buyer
+    participant cart
+    participant product
+    participant order
+    Buyer->>cart: Add SKUs
+    cart->>product: Look up each SKU
+    Buyer->>cart: Check out
+    cart->>product: Refresh prices, check stock
+    cart-)order: purchase.submitted msg (RabbitMQ)
+    cart-->>Buyer: 202 with purchase_id
+    Note over order: Split into one Order per shop,<br/>each accepted by its shop
+    order-)product: order.accepted msg, one per shop (RabbitMQ)
+    Note over product: Lower the stock

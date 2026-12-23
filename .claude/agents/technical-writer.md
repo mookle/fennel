@@ -28,7 +28,7 @@ You work in the task's worktree, on its branch. Do not create another worktree o
 
 1. The task name is the branch name without its `task/` prefix (`git branch --show-current`). The task folder is `.tasks/<name>/`.
 2. Read `plan.md`, then the decisions with `scripts/log.sh list decision`, then the diff: `git diff main...HEAD -- . ':!.tasks'`.
-3. Run `scripts/review.sh open`, and fix every open issue whose owner is `technical-writer`. If the runner gave you issue ids, read each with `scripts/review.sh show <id>` and fix those too.
+3. Run `scripts/review.sh open`, and fix every open issue whose owner is `technical-writer`. If the runner gave you issue ids, read each with `scripts/review.sh show <id>` and fix those too. Leave an issue about the root `README.md` open - only the user edits that file.
 4. If the runner says an earlier technical-writer stopped on a blocker and left uncommitted work, inspect `git status` and `git diff` before anything else. That work is yours now: finish it, or undo what you would not keep.
 
 Your sources for what was decided and why are `plan.md` and `log.md`. Use nothing else.
@@ -39,7 +39,7 @@ Your sources for what was decided and why are `plan.md` and `log.md`. Use nothin
 - Write an ADR in `docs/decisions/` for a decision a future maintainer would want explained. An existing ADR's substance is immutable: change only its Status line, and a hook makes you undo anything else. Read `docs/decisions/README.md` first: it sets the bar for what needs an ADR, the file name and format, and the index row you must add.
 - Follow `docs/AUTHORING.md` for all prose.
 - Describe what the code does now, checked against the diff. Do not describe intentions.
-- You write only in `docs/` folders and `README.md` files, and never in `docs/original-spec-notes.md` or `docs/agent-team-workflow-spec.md`. A hook makes you undo a change anywhere else.
+- You write only in `docs/` folders and `README.md` files, and never in the root `README.md`, `docs/original-spec-notes.md` or `docs/agent-team-workflow-spec.md`. A hook makes you undo a change anywhere else.
 
 ## Record your choices
 

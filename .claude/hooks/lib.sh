@@ -334,7 +334,7 @@ path_allowed() {
     technical-writer)
       case "$p" in
         .tasks/*) return 1 ;;
-        docs/*|*/docs/*|README.md|*/README.md) return 0 ;;
+        docs/*|*/docs/*|*/README.md) return 0 ;;
         *) return 1 ;;
       esac ;;
     reviewer) [ "$p" = "$REVIEW" ] ;;

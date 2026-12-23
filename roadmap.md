@@ -4,7 +4,6 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 
 ## Next
 
-- Rewrite the README for a hiring manager: what Fennel is, one diagram, the one-command run, the three files to read first, links to the strongest ADRs, and a plain account of what the agent wrote and what I wrote.
 - Add tests as a GH action step and put a CI badge in the README.
 - Give `cart` its Postgres database. Persist the Purchase at checkout, and flush Cart snapshots on idle timeout and on drain.
 - Publish `purchase.submitted` through an outbox. In the transaction that persists the Purchase, insert its `purchase_id` into an `unpublished_purchases` table, and return 202 when the transaction commits, not on the publisher confirm. Publish inline, and delete the row on the broker's ack. A sweeper rebuilds the event from the Purchase for each row older than the checkout wait, and publishes it again. `order` dedupes the repeats on `purchase_id`. This replaces the current gate, where checkout publishes `purchase.submitted` and responds only once the broker confirms it, so a checkout no longer answers 502 for a message the broker took, and a failed publish no longer strands a Purchase whose cart is gone. It needs an ADR. See L-015 in task 007.
@@ -25,3 +24,4 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 
 - Remove @pending machinery (tests/system/support/pending.py, its tests and rule 17).
 - Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Note the drawbacks of this in planning, prior to commital.
+- Rewrite the README for a hiring manager: what Fennel is, one diagram, the one-command run, the three files to read first, links to the strongest ADRs, and a plain account of what the agent wrote and what I wrote.
