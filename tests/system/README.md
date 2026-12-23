@@ -15,7 +15,7 @@ Run every command from the repository root.
 - The scenarios with one tag: `tests/system/run.sh --tags=@016-outcome-7`
 - The scenarios and their tags, without running a step: `tests/system/run.sh --dry-run`
 
-`run.sh` passes every argument to behave, and a path is relative to this folder. It exits 0 when every scenario passes, except that a pending scenario must fail (rule 17). It exits non-zero when a scenario that is not pending fails, a pending scenario passes, or a step is undefined. The summary names each pending scenario that failed as expected, and each that passed, apart from the other scenarios, and counts the first kind as pending rather than failed. A dry run still builds the images and starts the run's project. Its summary can count a feature as failed although no step ran and the exit status is 0.
+`run.sh` passes every argument to behave, and a path is relative to this folder. It exits 0 when every scenario passes, and non-zero when a scenario fails or a step is undefined. A dry run still builds the images and starts the run's project. Its summary can count a feature as failed although no step ran and the exit status is 0.
 
 ## Check the suite's own code
 
@@ -32,7 +32,7 @@ Run every command from the repository root.
 
 - `features/*.feature`: one feature for each capability. A scenario tagged `@<task>-outcome-<n>` proves Outcome line `<n>` of task `<task>`, which `.tasks/<task>/plan.md` holds.
 - `features/steps/`: the step modules, one for each domain (`cart.py`, `product.py`, `order.py`, `broker.py`), and `common.py`.
-- `features/environment.py`: behave's hooks. Each calls into `support/`: `scenario.py` for what a scenario sets up, and `pending.py` for the `@pending` marker.
+- `features/environment.py`: behave's hooks. They call `support/scenario.py` for what a scenario sets up.
 - `support/`: everything the steps call that is not a step, and its tests, `support/test_*.py`. `settings.py` holds the timeouts and the service addresses, `events.py` the payload types, `services.py` the containers a scenario starts, and `messages.py` the valid messages a scenario publishes, built from the examples in `contracts/events.md`.
 
 ## Conventions
@@ -56,7 +56,7 @@ A scenario must be able to fail:
 
 A scenario stands alone:
 
-10. Each scenario, with its Background, creates the carts, messages, test queues and containers it reads, and rule 18 is the only exception. It passes when run alone, and relies on no other scenario or feature. A step that waits for a service to be ready changes nothing.
+10. Each scenario, with its Background, creates the carts, messages, test queues and containers it reads, and rule 17 is the only exception. It passes when run alone, and relies on no other scenario or feature. A step that waits for a service to be ready changes nothing.
 11. Observe events through a test queue. Do not consume from a service queue. A dead-letter queue has no consumer, so a scenario may read one.
 12. Restore what you change. If a step changes something that other scenarios share, register a cleanup with `context.add_cleanup` first, so the change is undone even when the scenario fails.
 
@@ -73,7 +73,6 @@ Tags:
 
 16. A scenario carries the tag `@<task>-outcome-<n>` for each Outcome line it proves, for example `@007-outcome-2`. An Outcome line proved by unit tests needs no tag. When a later task changes the behaviour, remove each tag the scenario no longer proves.
 
-Pending checks:
+The demo feature:
 
-17. A scenario that asserts target behaviour that the stack does not yet meet carries the tag `@pending`. The run expects it to fail, and fails if it passes. It counts a failed step of any kind as the failure it expects, and does not check where or why the scenario fails, so confirm the reason when you add the tag. An undefined step still fails the run. The task whose change makes the scenario pass removes the tag in the same change. Never mark a scenario pending to hide a failure the task should fix.
-18. The demo feature, `features/demo-flow.feature`, is the only feature that observes the stack rather than setting it up. It walks the flow through the APIs a buyer's client calls, publishes nothing, and writes nothing. It measures the change across the flow, and waits for earlier work to finish without causing any. Rules 10 and 12 bind every other feature in full.
+17. The demo feature, `features/demo-flow.feature`, is the only feature that observes the stack rather than setting it up. It walks the flow through the APIs a buyer's client calls, publishes nothing, and writes nothing. It measures the change across the flow, and waits for earlier work to finish without causing any. Rules 10 and 12 bind every other feature in full.

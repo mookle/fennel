@@ -4,7 +4,6 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 
 ## Next
 
-- Remove @pending machinery (tests/system/support/pending.py, its tests and rule 17).
 - Collapse the demo feature into one scenario - it becomes an end-to-end smoke test rather than a development gate. Note the drawbacks of this in planning, prior to commital.
 - Rewrite the README for a hiring manager: what Fennel is, one diagram, the one-command run, the three files to read first, links to the strongest ADRs, and a plain account of what the agent wrote and what I wrote.
 - Add tests as a GH action step and put a CI badge in the README.
@@ -24,3 +23,4 @@ Final clean-up prior to moving to GH/Forgejo issues. Select the top item from ne
 
 ## Done
 
+- Remove @pending machinery (tests/system/support/pending.py, its tests and rule 17).
